@@ -24,64 +24,123 @@ export function AdminSupportModule({
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
   const [tickets, setTickets] = useState<any[]>([]);
+  const [statusCounts, setStatusCounts] = useState({ all: 0, open: 0, in_progress: 0, resolved: 0, closed: 0 });
   const [statusFilter, setStatusFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selected, setSelected] = useState<any>(null);
   const [messages, setMessages] = useState<any[]>([]);
   const [replyText, setReplyText] = useState('');
-  const [nextStatus, setNextStatus] = useState<'open' | 'in_progress' | 'resolved' | 'closed'>('in_progress');
+  const [busy, setBusy] = useState(false);
 
   const loadTickets = useCallback(async () => {
-    const res = await apiFetch(`/api/admin/support/tickets?status=${statusFilter}`);
+    const qs = new URLSearchParams();
+    qs.set('status', statusFilter);
+    if (searchQuery.trim()) qs.set('search', searchQuery.trim());
+    const res = await apiFetch(`/api/admin/support/tickets?${qs.toString()}`);
     setTickets(res.items || []);
-  }, [statusFilter]);
+    if (res.statusCounts) setStatusCounts(res.statusCounts);
+  }, [statusFilter, searchQuery]);
 
   useEffect(() => {
     loadTickets().catch((e) => onNotify(e?.message || 'Unable to load tickets', true));
   }, [loadTickets, onNotify]);
 
-  const openTicket = async (id: number) => {
+  const openTicket = useCallback(async (id: number) => {
     try {
       const res = await apiFetch(`/api/admin/support/tickets/${id}`);
       setSelected(res.ticket);
       setMessages(res.messages || []);
-      setNextStatus(res.ticket.status);
     } catch (err: any) {
       onNotify(err?.message || 'Unable to load conversation', true);
     }
-  };
+  }, [onNotify]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      loadTickets().catch(() => {});
+      if (selected?.id) openTicket(selected.id);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadTickets, openTicket, selected?.id]);
 
   const handleReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected || !replyText.trim()) return;
+    setBusy(true);
     try {
       await apiFetch(`/api/admin/support/tickets/${selected.id}/reply`, {
         method: 'POST',
-        body: JSON.stringify({ message: replyText.trim(), status: nextStatus }),
+        body: JSON.stringify({
+          message: replyText.trim(),
+          status: selected.status === 'open' ? 'in_progress' : selected.status,
+        }),
       });
       setReplyText('');
       onNotify('Reply sent to player.');
       await Promise.all([openTicket(selected.id), loadTickets()]);
     } catch (err: any) {
       onNotify(err?.message || 'Failed to send reply', true);
+    } finally {
+      setBusy(false);
     }
   };
 
+  const handleStatusChange = async (newStatus: 'open' | 'in_progress' | 'resolved' | 'closed') => {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/api/admin/support/tickets/${selected.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: newStatus }),
+      });
+      onNotify(`Ticket marked as ${newStatus.replace('_', ' ')}.`);
+      await Promise.all([openTicket(selected.id), loadTickets()]);
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to update status', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const statusBadgeClass = (s: string) =>
+    s === 'open'
+      ? 'bg-amber-50 text-amber-700 border-amber-200'
+      : s === 'in_progress'
+        ? 'bg-blue-50 text-blue-700 border-blue-200'
+        : s === 'resolved'
+          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          : 'bg-slate-100 text-slate-600 border-slate-200';
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      {/* LEFT SIDE: Searchable Support Ticket List */}
       <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        <div className="p-3 border-b border-slate-100 flex items-center gap-1.5 text-xs">
-          {['all', 'open', 'in_progress', 'resolved', 'closed'].map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setStatusFilter(s)}
-              className={`px-2.5 py-1 rounded-lg font-semibold capitalize ${
-                statusFilter === s ? 'bg-[#D92D20] text-white' : 'bg-slate-50 text-slate-600'
-              }`}
-            >
-              {s.replace('_', ' ')}
-            </button>
-          ))}
+        <div className="p-3 border-b border-slate-100 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-1 text-xs">
+            {(['all', 'open', 'in_progress', 'resolved', 'closed'] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setStatusFilter(s)}
+                className={`px-2.5 py-1 rounded-lg font-semibold capitalize ${
+                  statusFilter === s ? 'bg-[#D92D20] text-white' : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {s.replace('_', ' ')} ({statusCounts[s] ?? 0})
+              </button>
+            ))}
+          </div>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search by Ticket ID, Player, or Subject..."
+              className="w-full h-8 pl-8 pr-3 rounded-lg bg-slate-50 border border-slate-200 text-xs focus:outline-none focus:border-[#D92D20]"
+            />
+          </div>
         </div>
         <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
           {tickets.length === 0 ? (
@@ -93,18 +152,21 @@ export function AdminSupportModule({
                 type="button"
                 onClick={() => openTicket(t.id)}
                 className={`w-full p-3.5 text-left hover:bg-slate-50 transition-colors ${
-                  selected?.id === t.id ? 'bg-rose-50/60' : ''
+                  selected?.id === t.id ? 'bg-rose-50/60 border-l-2 border-[#D92D20]' : ''
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-mono-num font-bold text-slate-900">{t.ticketRef}</span>
-                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold uppercase">
-                    {t.status}
+                  <span className="font-mono-num font-bold text-slate-900">#{t.ticketRef}</span>
+                  <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${statusBadgeClass(t.status)}`}>
+                    {t.status.replace('_', ' ')}
                   </span>
                 </div>
                 <div className="text-xs font-semibold text-slate-800 mt-1 truncate">{t.subject}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  {t.userName || `#${t.userId}`} · {t.category}
+                <div className="flex items-center justify-between text-[11px] text-slate-400 mt-0.5">
+                  <span className="truncate">
+                    {t.userUsername || t.userName || `U${String(t.userId).padStart(6, '0')}`} · {t.category}
+                  </span>
+                  <span className="shrink-0 ml-2">{new Date(t.updatedAt).toLocaleDateString()}</span>
                 </div>
               </button>
             ))
@@ -112,33 +174,32 @@ export function AdminSupportModule({
         </div>
       </div>
 
-      <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 min-h-[420px] flex flex-col">
+      {/* RIGHT SIDE: Ticket Details, Conversation, Reply & Status Actions */}
+      <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 min-h-[520px] flex flex-col">
         {!selected ? (
           <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
             Select a support ticket to inspect conversation and reply.
           </div>
         ) : (
           <>
-            <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <div className="text-sm font-bold text-slate-900">{selected.subject}</div>
-                <div className="text-xs text-slate-500">
-                  {selected.ticketRef} · {selected.category}
+            <div className="pb-3 border-b border-slate-100 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-bold text-slate-900">
+                  #{selected.ticketRef} — {selected.subject}
                 </div>
+                <span className={`px-2.5 py-0.5 rounded-md border text-[11px] font-bold uppercase ${statusBadgeClass(selected.status)}`}>
+                  {selected.status.replace('_', ' ')}
+                </span>
               </div>
-              <select
-                value={nextStatus}
-                onChange={(e) => setNextStatus(e.target.value as any)}
-                className="h-8 px-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs"
-              >
-                <option value="open">Open</option>
-                <option value="in_progress">In Progress</option>
-                <option value="resolved">Resolved</option>
-                <option value="closed">Closed</option>
-              </select>
+              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                <span>Player: <strong>{selected.userUsername || selected.userName || `#${selected.userId}`}</strong> (ID: {selected.userId})</span>
+                <span>Category: <strong>{selected.category}</strong></span>
+                <span>Created: {new Date(selected.createdAt).toLocaleString()}</span>
+                <span>Updated: {new Date(selected.updatedAt).toLocaleString()}</span>
+              </div>
             </div>
 
-            <div className="flex-1 py-4 space-y-2.5 max-h-[340px] overflow-y-auto">
+            <div className="flex-1 py-4 space-y-3 max-h-[340px] overflow-y-auto">
               {messages.map((m) => (
                 <div
                   key={m.id}
@@ -149,27 +210,66 @@ export function AdminSupportModule({
                   }`}
                 >
                   <div className="text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    {m.senderRole} · {new Date(m.createdAt).toLocaleString()}
+                    {m.senderRole === 'admin' ? 'Admin' : selected.userUsername || selected.userName || 'Player'} ·{' '}
+                    {new Date(m.createdAt).toLocaleString()}
                   </div>
                   <div className="whitespace-pre-wrap">{m.message}</div>
+                  {m.attachmentDataUrl && (
+                    <a href={m.attachmentDataUrl} target="_blank" rel="noopener noreferrer" className="block mt-2">
+                      <img
+                        src={m.attachmentDataUrl}
+                        alt="Player support attachment"
+                        className="rounded-lg max-h-44 border border-slate-200 bg-white object-contain"
+                      />
+                    </a>
+                  )}
                 </div>
               ))}
             </div>
 
-            <form onSubmit={handleReply} className="pt-3 border-t border-slate-100 flex gap-2">
-              <input
-                type="text"
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-                placeholder="Write a real reply to the player..."
-                className="flex-1 h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs"
-              />
-              <button
-                type="submit"
-                className="h-10 px-4 rounded-xl bg-[#D92D20] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" /> Send
-              </button>
+            <form onSubmit={handleReply} className="pt-3 border-t border-slate-100 space-y-2.5">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder="Type your reply to the player..."
+                  className="flex-1 h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs focus:outline-none focus:border-[#D92D20]"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !replyText.trim()}
+                  className="h-10 px-4 rounded-xl bg-[#D92D20] hover:bg-[#B42318] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" /> Reply
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={busy || selected.status === 'in_progress'}
+                  onClick={() => handleStatusChange('in_progress')}
+                  className="h-8 px-3 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold disabled:opacity-50"
+                >
+                  Mark In Progress
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || selected.status === 'resolved'}
+                  onClick={() => handleStatusChange('resolved')}
+                  className="h-8 px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold disabled:opacity-50"
+                >
+                  Resolve
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || selected.status === 'closed'}
+                  onClick={() => handleStatusChange('closed')}
+                  className="h-8 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold disabled:opacity-50"
+                >
+                  Close
+                </button>
+              </div>
             </form>
           </>
         )}

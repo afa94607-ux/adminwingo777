@@ -177,6 +177,7 @@ export const depositRequests = pgTable('deposit_requests', {
   bonusRate: numeric('bonus_rate', { precision: 5, scale: 2 }).notNull().default('0.00'),
   bonusAmount: numeric('bonus_amount', { precision: 18, scale: 2 }).notNull().default('0.00'),
   utrReference: text('utr_reference'),
+  proofImagePath: text('proof_image_path'),
   instructionsSnapshotJson: jsonb('instructions_snapshot_json'),
   status: text('status').notNull().default('pending'), // pending | awaiting_verification | completed | rejected | expired | refunded
   reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id),
@@ -298,6 +299,17 @@ export const supportMessages = pgTable('support_messages', {
   senderRole: text('sender_role').notNull(), // player | admin
   message: text('message').notNull(),
   attachmentDataUrl: text('attachment_data_url'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const uploadedFiles = pgTable('uploaded_files', {
+  id: serial('id').primaryKey(),
+  filename: text('filename').notNull().unique(),
+  purpose: text('purpose').notNull(), // qr_image | deposit_proof
+  mimeType: text('mime_type').notNull(),
+  byteSize: integer('byte_size').notNull(),
+  dataBase64: text('data_base64').notNull(),
+  createdByUserId: integer('created_by_user_id').references(() => users.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

@@ -9,9 +9,10 @@ import {
   Power,
   Upload,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
+import { apiFetch, resolveApiUrl } from '../../lib/api';
 import { at, type AdminLang } from './adminI18n';
 
 type ChannelCategory = 'bank_transfer' | 'qr_payment' | 'payment_url' | 'usdt_trc20';
@@ -256,6 +257,18 @@ export function AdminDepositChannelsPanel({
     }
   };
 
+  const handleDelete = async (ch: any) => {
+    try {
+      await apiFetch(`/api/admin/deposit-channels/${ch.id}`, {
+        method: 'DELETE',
+      });
+      onNotify(`Channel "${ch.name}" deleted.`);
+      await loadChannels();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to delete channel', true);
+    }
+  };
+
   const needsReauth =
     editing &&
     ((editing.category === 'bank_transfer' &&
@@ -321,12 +334,20 @@ export function AdminDepositChannelsPanel({
               className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3"
             >
               <div className="flex items-start gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 text-[#D92D20]">
-                  {ch.category === 'bank_transfer' && <Building2 className="w-4 h-4" />}
-                  {ch.category === 'qr_payment' && <QrCode className="w-4 h-4" />}
-                  {ch.category === 'payment_url' && <Link2 className="w-4 h-4" />}
-                  {ch.category === 'usdt_trc20' && <Coins className="w-4 h-4" />}
-                </div>
+                {ch.details?.qrImagePath ? (
+                  <img
+                    src={`${resolveApiUrl(ch.details.qrImagePath)}?v=${ch.version || 1}`}
+                    alt={ch.name}
+                    className="w-12 h-12 rounded-lg bg-white border border-slate-200 object-contain shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 text-[#D92D20]">
+                    {ch.category === 'bank_transfer' && <Building2 className="w-4 h-4" />}
+                    {ch.category === 'qr_payment' && <QrCode className="w-4 h-4" />}
+                    {ch.category === 'payment_url' && <Link2 className="w-4 h-4" />}
+                    {ch.category === 'usdt_trc20' && <Coins className="w-4 h-4" />}
+                  </div>
+                )}
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-900">{ch.name}</span>
@@ -378,6 +399,13 @@ export function AdminDepositChannelsPanel({
                   className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
                 >
                   <Edit3 className="w-3.5 h-3.5" /> Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDelete(ch)}
+                  className="h-8 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-semibold inline-flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
                 </button>
               </div>
             </div>
@@ -519,11 +547,20 @@ export function AdminDepositChannelsPanel({
                       />
                     </label>
                     {editing.qrImagePath && (
-                      <img
-                        src={editing.qrImagePath}
-                        alt="Uploaded QR Preview"
-                        className="w-12 h-12 rounded-lg border border-slate-200 object-contain bg-white"
-                      />
+                      <div className="flex items-center gap-2">
+                        <img
+                          src={resolveApiUrl(editing.qrImagePath)}
+                          alt="Uploaded QR Preview"
+                          className="w-12 h-12 rounded-lg border border-slate-200 object-contain bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setEditing({ ...editing, qrImagePath: '' })}
+                          className="text-[11px] text-red-600 hover:underline font-semibold"
+                        >
+                          Remove QR
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -606,11 +643,20 @@ export function AdminDepositChannelsPanel({
                       />
                     </label>
                     {editing.qrImagePath && (
-                      <img
-                        src={editing.qrImagePath}
-                        alt="Wallet QR Preview"
-                        className="w-12 h-12 rounded-lg border border-slate-200 object-contain bg-white"
-                      />
+                      <div className="flex items-center gap-2">
+                        <img
+                          src={resolveApiUrl(editing.qrImagePath)}
+                          alt="Wallet QR Preview"
+                          className="w-12 h-12 rounded-lg border border-slate-200 object-contain bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setEditing({ ...editing, qrImagePath: '' })}
+                          className="text-[11px] text-red-600 hover:underline font-semibold"
+                        >
+                          Remove QR
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

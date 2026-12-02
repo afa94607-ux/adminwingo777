@@ -64,6 +64,21 @@ async function resolveBearerToken(): Promise<string | null> {
   return null;
 }
 
+export function getApiBaseUrl(): string {
+  return typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_BASE_URL
+    ? String((import.meta as any).env.VITE_API_BASE_URL).replace(/\/$/, '')
+    : '';
+}
+
+export function resolveApiUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+    return url;
+  }
+  const baseUrl = getApiBaseUrl();
+  return `${baseUrl}${url.startsWith('/') ? url : `/${url}`}`;
+}
+
 export async function apiFetch<T = any>(
   url: string,
   options: RequestInit = {}

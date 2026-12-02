@@ -901,29 +901,62 @@ adminFinanceSystemRouter.get(
   requireAdmin(['super_admin', 'admin', 'support', 'finance']),
   async (req, res) => {
     const status = String(req.query.status || 'all');
+    const search = String(req.query.search || '').trim();
     try {
       const conditions = [];
       if (['open', 'in_progress', 'resolved', 'closed'].includes(status)) {
         conditions.push(eq(supportTickets.status, status));
       }
+      if (search) {
+        conditions.push(
+          or(
+            ilike(supportTickets.ticketRef, `%${search}%`),
+            ilike(supportTickets.subject, `%${search}%`),
+            ilike(users.username, `%${search}%`),
+            ilike(users.displayName, `%${search}%`),
+            ilike(users.email, `%${search}%`),
+            ilike(users.phone, `%${search}%`)
+          )!
+        );
+      }
 
-      const rows = await db
-        .select({
-          ticket: supportTickets,
-          userName: users.displayName,
-          userEmail: users.email,
-          userPhone: users.phone,
-        })
-        .from(supportTickets)
-        .leftJoin(users, eq(supportTickets.userId, users.id))
-        .where(conditions.length ? and(...conditions) : undefined)
-        .orderBy(desc(supportTickets.updatedAt))
-        .limit(100);
+      const [rows, countRows] = await Promise.all([
+        db
+          .select({
+            ticket: supportTickets,
+            userName: users.displayName,
+            userUsername: users.username,
+            userEmail: users.email,
+            userPhone: users.phone,
+          })
+          .from(supportTickets)
+          .leftJoin(users, eq(supportTickets.userId, users.id))
+          .where(conditions.length ? and(...conditions) : undefined)
+          .orderBy(desc(supportTickets.updatedAt))
+          .limit(100),
+        db
+          .select({
+            status: supportTickets.status,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(supportTickets)
+          .groupBy(supportTickets.status),
+      ]);
+
+      const statusCounts = { all: 0, open: 0, in_progress: 0, resolved: 0, closed: 0 };
+      for (const r of countRows) {
+        statusCounts.all += r.count;
+        if (r.status in statusCounts) {
+          (statusCounts as any)[r.status] = r.count;
+        }
+      }
 
       return res.json({
+        statusCounts,
         items: rows.map((r) => ({
           ...r.ticket,
           userName: r.userName,
+          userUsername: r.userUsername,
           userEmail: r.userEmail,
           userPhone: r.userPhone,
         })),
@@ -943,20 +976,36 @@ adminFinanceSystemRouter.get(
     if (!Number.isInteger(ticketId)) return res.status(400).json({ error: 'Invalid ticket ID.' });
 
     try {
-      const [ticket] = await db
-        .select()
+      const [row] = await db
+        .select({
+          ticket: supportTickets,
+          userName: users.displayName,
+          userUsername: users.username,
+          userEmail: users.email,
+          userPhone: users.phone,
+        })
         .from(supportTickets)
+        .leftJoin(users, eq(supportTickets.userId, users.id))
         .where(eq(supportTickets.id, ticketId))
         .limit(1);
-      if (!ticket) return res.status(404).json({ error: 'Ticket not found.' });
+      if (!row) return res.status(404).json({ error: 'Ticket not found.' });
 
       const messages = await db
         .select()
         .from(supportMessages)
-        .where(eq(supportMessages.ticketId, ticket.id))
+        .where(eq(supportMessages.ticketId, row.ticket.id))
         .orderBy(supportMessages.createdAt);
 
-      return res.json({ ticket, messages });
+      return res.json({
+        ticket: {
+          ...row.ticket,
+          userName: row.userName,
+          userUsername: row.userUsername,
+          userEmail: row.userEmail,
+          userPhone: row.userPhone,
+        },
+        messages,
+      });
     } catch (error) {
       console.error('Admin ticket detail error:', error);
       return res.status(500).json({ error: 'Unable to load ticket conversation.' });
@@ -1624,7 +1673,10 @@ adminFinanceSystemRouter.post(
     }
 
     try {
-      const saved = saveQrImageFromBase64(parsed.data);
+      const saved = await saveQrImageFromBase64({
+        ...parsed.data,
+        userId: req.authUser!.id,
+      });
       await recordAuditLog({
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.username || req.authUser!.email,
@@ -1646,7 +1698,7 @@ adminFinanceSystemRouter.post(
   requireAdmin(['super_admin', 'admin']),
   async (req: AuthenticatedRequest, res) => {
     try {
-      const normalized = validateAndNormalizeChannelPayload(req.body);
+      const normalized = await validateAndNormalizeChannelPayload(req.body);
       if (normalized.category === 'bank_transfer' || normalized.category === 'usdt_trc20') {
         const adminPassword = String(req.body?.adminPassword || '');
         if (!adminPassword || !verifyPassword(adminPassword, req.authUser!.passwordHash)) {
@@ -1712,7 +1764,7 @@ adminFinanceSystemRouter.patch(
       }
 
       const previousDto = mapDbChannelToDto(existing);
-      const normalized = validateAndNormalizeChannelPayload({
+      const normalized = await validateAndNormalizeChannelPayload({
         ...req.body,
         category: existing.category,
       });
@@ -1818,6 +1870,51 @@ adminFinanceSystemRouter.post(
     } catch (error) {
       console.error('Toggle deposit channel error:', error);
       return res.status(500).json({ error: 'Unable to update channel status.' });
+    }
+  }
+);
+
+adminFinanceSystemRouter.delete(
+  '/deposit-channels/:id',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ error: 'Invalid payment channel ID.' });
+    }
+    try {
+      const [existing] = await db.select().from(depositChannels).where(eq(depositChannels.id, id)).limit(1);
+      if (!existing) return res.status(404).json({ error: 'Payment channel not found.' });
+
+      const [used] = await db
+        .select({ id: depositRequests.id })
+        .from(depositRequests)
+        .where(eq(depositRequests.channelId, id))
+        .limit(1);
+
+      if (used) {
+        return res.status(409).json({
+          error: 'This channel has existing deposit orders and cannot be deleted. Disable it instead.',
+        });
+      }
+
+      const previousDto = mapDbChannelToDto(existing);
+      await db.delete(depositChannels).where(eq(depositChannels.id, id));
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.username || req.authUser!.email,
+        action: 'deposit_channel.deleted',
+        entityType: 'deposit_channel',
+        entityId: String(id),
+        details: { previousConfig: previousDto },
+        ipAddress: req.ip,
+      });
+
+      return res.json({ deleted: true, id });
+    } catch (error) {
+      console.error('Delete deposit channel error:', error);
+      return res.status(500).json({ error: 'Unable to delete payment channel.' });
     }
   }
 );

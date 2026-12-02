@@ -23,14 +23,16 @@ import {
 } from '../ledger.ts';
 import { formatMoney, roundMoney } from '../rules.ts';
 import {
+  ADMIN_ROLES,
   requireAuth,
   requireVerifiedAccount,
   type AuthenticatedRequest,
 } from '../auth.ts';
 import {
   buildDepositSnapshot,
+  getUploadedFileByFilename,
   listDepositChannels,
-  resolveSafeQrFilePath,
+  saveDepositProofFromBase64,
 } from '../depositChannels.ts';
 
 export const walletRouter = Router();
@@ -243,15 +245,66 @@ walletRouter.post('/demo-faucet', (_req, res) => {
   });
 });
 
-walletRouter.get('/qr-images/:filename', (req, res) => {
-  const resolved = resolveSafeQrFilePath(req.params.filename);
-  if (!resolved) {
-    return res.status(404).json({ error: 'QR image not found.' });
+walletRouter.get('/qr-images/:filename', async (req, res) => {
+  try {
+    const file = await getUploadedFileByFilename(req.params.filename, 'qr_image');
+    if (!file) {
+      return res.status(404).json({ error: 'QR image not found.' });
+    }
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    return res.send(file.buffer);
+  } catch (error) {
+    console.error('Serve QR image error:', error);
+    return res.status(500).json({ error: 'Unable to load QR image.' });
   }
-  res.setHeader('Content-Type', resolved.contentType);
-  res.setHeader('Cache-Control', 'no-store, max-age=0');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  return res.sendFile(resolved.filePath);
+});
+
+walletRouter.post(
+  '/deposits/proof-upload',
+  requireAuth,
+  financeLimiter,
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      mimeType: z.string().min(5).max(40),
+      dataBase64: z.string().min(10).max(3_200_000),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid payment proof upload payload.' });
+    }
+    try {
+      const saved = await saveDepositProofFromBase64({
+        ...parsed.data,
+        userId: req.authUser!.id,
+      });
+      return res.status(201).json(saved);
+    } catch (error: any) {
+      return res.status(400).json({ error: error?.message || 'Unable to store payment proof.' });
+    }
+  }
+);
+
+walletRouter.get('/proof-images/:filename', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const file = await getUploadedFileByFilename(req.params.filename, 'deposit_proof');
+    if (!file) {
+      return res.status(404).json({ error: 'Payment proof not found.' });
+    }
+    const isAdmin = ADMIN_ROLES.has(req.authUser!.role);
+    if (!isAdmin && file.createdByUserId !== req.authUser!.id) {
+      return res.status(403).json({ error: 'Access denied.' });
+    }
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(file.buffer);
+  } catch (error) {
+    console.error('Serve proof image error:', error);
+    return res.status(500).json({ error: 'Unable to load payment proof.' });
+  }
 });
 
 walletRouter.get('/payment-channels', requireAuth, async (_req, res) => {
@@ -371,6 +424,7 @@ walletRouter.post(
     const depositId = parseInt(req.params.id, 10);
     const schema = z.object({
       utrReference: z.string().trim().min(6, 'Reference / UTR must be at least 6 characters').max(80),
+      proofImagePath: z.string().trim().max(200).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!Number.isInteger(depositId) || !parsed.success) {
@@ -398,10 +452,21 @@ walletRouter.post(
         return res.status(400).json({ error: 'This deposit order has expired. Please create a new order.' });
       }
 
+      let safeProofPath = existing.proofImagePath;
+      if (parsed.data.proofImagePath) {
+        const fname = parsed.data.proofImagePath.replace('/api/wallet/proof-images/', '');
+        const proofFile = await getUploadedFileByFilename(fname, 'deposit_proof');
+        if (!proofFile || proofFile.createdByUserId !== req.authUser!.id) {
+          return res.status(400).json({ error: 'Uploaded payment proof was not found.' });
+        }
+        safeProofPath = `/api/wallet/proof-images/${fname}`;
+      }
+
       const [updated] = await db
         .update(depositRequests)
         .set({
           utrReference: parsed.data.utrReference,
+          proofImagePath: safeProofPath,
           status: 'awaiting_verification',
         })
         .where(eq(depositRequests.id, existing.id))

@@ -1,9 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { depositChannels } from '../db/schema.ts';
+import { depositChannels, uploadedFiles } from '../db/schema.ts';
 
 export type DepositChannelCategory = 'bank_transfer' | 'qr_payment' | 'payment_url' | 'usdt_trc20';
 
@@ -81,20 +81,19 @@ export function validateTronTrc20Address(raw: string): string | null {
   return trimmed;
 }
 
-export function saveQrImageFromBase64(params: {
+function validateUploadedImage(params: {
   mimeType: string;
   dataBase64: string;
-}): { qrImagePath: string; filename: string; bytes: number } {
+}): { ext: 'png' | 'jpg' | 'webp'; mime: string; buf: Buffer; cleanBase64: string } {
   const mime = params.mimeType.toLowerCase().trim();
   const base64Clean = params.dataBase64.replace(/^data:[^;]+;base64,/, '').trim();
   const buf = Buffer.from(base64Clean, 'base64');
 
   if (buf.length === 0 || buf.length > MAX_QR_BYTES) {
-    throw new Error('QR image must be between 1 byte and 2 MB.');
+    throw new Error('Image must be between 1 byte and 2 MB.');
   }
 
   let ext: 'png' | 'jpg' | 'webp' | null = null;
-  // Verify file magic bytes so executable or disguised files are rejected
   if (
     mime === 'image/png' &&
     buf.length >= 8 &&
@@ -125,16 +124,99 @@ export function saveQrImageFromBase64(params: {
     throw new Error('Only valid PNG, JPG, or WebP image files are allowed.');
   }
 
-  fs.mkdirSync(QR_UPLOAD_DIR, { recursive: true });
-  const filename = `qr_${crypto.randomUUID()}.${ext}`;
-  const fullPath = path.join(QR_UPLOAD_DIR, filename);
-  fs.writeFileSync(fullPath, buf);
+  return {
+    ext,
+    mime: ext === 'png' ? 'image/png' : ext === 'jpg' ? 'image/jpeg' : 'image/webp',
+    buf,
+    cleanBase64: buf.toString('base64'),
+  };
+}
+
+export async function saveQrImageFromBase64(params: {
+  mimeType: string;
+  dataBase64: string;
+  userId?: number;
+}): Promise<{ qrImagePath: string; filename: string; bytes: number }> {
+  const validated = validateUploadedImage(params);
+  const filename = `qr_${crypto.randomUUID()}.${validated.ext}`;
+
+  await db.insert(uploadedFiles).values({
+    filename,
+    purpose: 'qr_image',
+    mimeType: validated.mime,
+    byteSize: validated.buf.length,
+    dataBase64: validated.cleanBase64,
+    createdByUserId: params.userId ?? null,
+  });
 
   return {
     qrImagePath: `/api/wallet/qr-images/${filename}`,
     filename,
-    bytes: buf.length,
+    bytes: validated.buf.length,
   };
+}
+
+export async function saveDepositProofFromBase64(params: {
+  mimeType: string;
+  dataBase64: string;
+  userId: number;
+}): Promise<{ proofImagePath: string; filename: string; bytes: number }> {
+  const validated = validateUploadedImage(params);
+  const filename = `proof_${crypto.randomUUID()}.${validated.ext}`;
+
+  await db.insert(uploadedFiles).values({
+    filename,
+    purpose: 'deposit_proof',
+    mimeType: validated.mime,
+    byteSize: validated.buf.length,
+    dataBase64: validated.cleanBase64,
+    createdByUserId: params.userId,
+  });
+
+  return {
+    proofImagePath: `/api/wallet/proof-images/${filename}`,
+    filename,
+    bytes: validated.buf.length,
+  };
+}
+
+export async function getUploadedFileByFilename(
+  rawFilename: string,
+  purpose: 'qr_image' | 'deposit_proof'
+): Promise<{ buffer: Buffer; contentType: string; createdByUserId: number | null } | null> {
+  const name = path.basename(String(rawFilename || ''));
+  const pattern =
+    purpose === 'qr_image'
+      ? /^qr_[a-f0-9-]+\.(png|jpg|webp)$/i
+      : /^proof_[a-f0-9-]+\.(png|jpg|webp)$/i;
+  if (!pattern.test(name)) return null;
+
+  const [row] = await db
+    .select()
+    .from(uploadedFiles)
+    .where(and(eq(uploadedFiles.filename, name), eq(uploadedFiles.purpose, purpose)))
+    .limit(1);
+
+  if (row) {
+    return {
+      buffer: Buffer.from(row.dataBase64, 'base64'),
+      contentType: row.mimeType,
+      createdByUserId: row.createdByUserId,
+    };
+  }
+
+  // Legacy local disk fallback for QR images uploaded before DB storage
+  if (purpose === 'qr_image') {
+    const legacy = resolveSafeQrFilePath(name);
+    if (legacy) {
+      return {
+        buffer: fs.readFileSync(legacy.filePath),
+        contentType: legacy.contentType,
+        createdByUserId: null,
+      };
+    }
+  }
+  return null;
 }
 
 export function resolveSafeQrFilePath(rawFilename: string): { filePath: string; contentType: string } | null {
@@ -178,7 +260,7 @@ export async function listDepositChannels(options?: { onlyEnabled?: boolean }): 
   return rows.map(mapDbChannelToDto);
 }
 
-export function validateAndNormalizeChannelPayload(input: any): {
+export async function validateAndNormalizeChannelPayload(input: any): Promise<{
   category: DepositChannelCategory;
   name: string;
   subtitle: string;
@@ -190,7 +272,7 @@ export function validateAndNormalizeChannelPayload(input: any): {
   instructions: string[];
   details: DepositChannelDetails;
   enabled: boolean;
-} {
+}> {
   const category = String(input.category || '') as DepositChannelCategory;
   if (!['bank_transfer', 'qr_payment', 'payment_url', 'usdt_trc20'].includes(category)) {
     throw new Error('Invalid payment channel category.');
@@ -271,7 +353,7 @@ export function validateAndNormalizeChannelPayload(input: any): {
     if (qrPayload && qrPayload.toLowerCase().startsWith('javascript:')) {
       throw new Error('Unsafe QR payload rejected.');
     }
-    if (qrImagePath && !resolveSafeQrFilePath(qrImagePath.replace('/api/wallet/qr-images/', ''))) {
+    if (qrImagePath && !(await getUploadedFileByFilename(qrImagePath.replace('/api/wallet/qr-images/', ''), 'qr_image'))) {
       throw new Error('Uploaded QR image file was not found.');
     }
     details = {
@@ -301,7 +383,7 @@ export function validateAndNormalizeChannelPayload(input: any): {
     if (!validAddr) {
       throw new Error('Invalid TRON (TRC20) wallet address. Must start with T and be 34 Base58 characters.');
     }
-    if (qrImagePath && !resolveSafeQrFilePath(qrImagePath.replace('/api/wallet/qr-images/', ''))) {
+    if (qrImagePath && !(await getUploadedFileByFilename(qrImagePath.replace('/api/wallet/qr-images/', ''), 'qr_image'))) {
       throw new Error('Uploaded QR image file was not found.');
     }
     details = {
