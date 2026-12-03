@@ -11,6 +11,7 @@ import { gameRouter } from './src/server/routes/gameRoutes.ts';
 import { walletRouter } from './src/server/routes/walletRoutes.ts';
 import { communityRouter } from './src/server/routes/communityRoutes.ts';
 import { adminRouter } from './src/server/routes/adminRoutes.ts';
+import { masterRouter, masterAdminRouter } from './src/server/routes/masterRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,12 +31,15 @@ async function startServer() {
   });
 
   // Strict same-origin / allowlisted CORS (never wildcard * on authenticated routes)
-  const allowedOrigins = new Set(
-    String(process.env.CORS_ORIGINS || process.env.APP_URL || '')
+  const allowedOrigins = new Set([
+    'https://wingo777.win',
+    'https://adminwingo777.win',
+    'https://masterwingo777.win',
+    ...String(process.env.CORS_ORIGINS || process.env.APP_URL || '')
       .split(',')
       .map((s) => s.trim().replace(/\/$/, ''))
-      .filter(Boolean)
-  );
+      .filter(Boolean),
+  ]);
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     if (
@@ -135,6 +139,8 @@ async function startServer() {
   app.use('/api/game', gameRouter);
   app.use('/api/wallet', walletRouter);
   app.use('/api', communityRouter);
+  app.use('/api/master', masterRouter);
+  app.use('/api/admin/masters', masterAdminRouter);
   app.use('/api/admin', adminRouter);
 
   // Unknown API route handler

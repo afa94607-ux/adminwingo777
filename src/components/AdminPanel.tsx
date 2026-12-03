@@ -3,6 +3,7 @@ import {
   LayoutDashboard,
   Users,
   Shield,
+  Award,
   Gamepad2,
   Clock,
   BarChart3,
@@ -68,11 +69,13 @@ import {
   AdminSecurityModule,
   AdminAuditLogsModule,
 } from './admin/AdminSystemModules';
+import { AdminMasterPanel } from './admin/AdminMasterPanel';
 
 type AdminModuleId =
   | 'dashboard'
   | 'players'
   | 'admins'
+  | 'master1'
   | 'games'
   | 'rounds'
   | 'results'
@@ -109,6 +112,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'players', labelKey: 'm_players', icon: Users },
       { id: 'admins', labelKey: 'm_admins', icon: Shield },
+      { id: 'master1', labelKey: 'm_master1', icon: Award },
     ],
   },
   {
@@ -314,7 +318,14 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
                 <div className="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   {at(adminLang, group.groupKey)}
                 </div>
-                {group.items.map((item) => {
+                {group.items
+                  .filter(
+                    (item) =>
+                      item.id !== 'master1' ||
+                      user?.role === 'super_admin' ||
+                      user?.role === 'admin'
+                  )
+                  .map((item) => {
                   const Icon = item.icon;
                   const isActive = activeTab === item.id;
                   return (
@@ -393,6 +404,9 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
           {activeTab === 'players' && <AdminPlayersModule adminLang={adminLang} onNotify={notify} />}
           {activeTab === 'admins' && (
             <AdminStaffModule adminLang={adminLang} currentUserRole={user!.role} onNotify={notify} />
+          )}
+          {activeTab === 'master1' && (
+            <AdminMasterPanel currentUserRole={user!.role} onNotify={notify} />
           )}
           {activeTab === 'games' && (
             <AdminGamesModule adminLang={adminLang} currentUserRole={user!.role} onNotify={notify} />

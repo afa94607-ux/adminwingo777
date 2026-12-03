@@ -352,6 +352,53 @@ export const platformSettings = pgTable('platform_settings', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const masterAccounts = pgTable('master_accounts', {
+  id: serial('id').primaryKey(),
+  username: text('username').notNull(),
+  passwordHash: text('password_hash').notNull(),
+  inviteCode: text('invite_code').notNull(),
+  status: text('status').notNull().default('active'),
+  createdByAdminId: integer('created_by_admin_id').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  lastLoginAt: timestamp('last_login_at'),
+});
+
+export const masterSessions = pgTable('master_sessions', {
+  id: serial('id').primaryKey(),
+  masterId: integer('master_id')
+    .references(() => masterAccounts.id, { onDelete: 'cascade' })
+    .notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  ipAddress: text('ip_address'),
+  userAgent: text('user_agent'),
+  expiresAt: timestamp('expires_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const masterCustomers = pgTable('master_customers', {
+  id: serial('id').primaryKey(),
+  masterId: integer('master_id')
+    .references(() => masterAccounts.id)
+    .notNull(),
+  playerId: integer('player_id')
+    .references(() => users.id)
+    .notNull()
+    .unique(),
+  inviteCodeUsed: text('invite_code_used').notNull(),
+  attributedAt: timestamp('attributed_at').defaultNow().notNull(),
+});
+
+export const masterAuditLogs = pgTable('master_audit_logs', {
+  id: serial('id').primaryKey(),
+  adminId: integer('admin_id').references(() => users.id),
+  masterId: integer('master_id').references(() => masterAccounts.id),
+  action: text('action').notNull(),
+  detailsJson: jsonb('details_json'),
+  ipAddress: text('ip_address'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   wallet: one(wallets, { fields: [users.id], references: [wallets.userId] }),
   bets: many(bets),
