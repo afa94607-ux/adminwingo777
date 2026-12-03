@@ -1,14 +1,18 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
-import { and, desc, eq, gt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
+  bets,
+  depositRequests,
+  gameRounds,
   masterAccounts,
   masterAuditLogs,
   masterCustomers,
   masterSessions,
   users,
+  withdrawalRequests,
 } from '../../db/schema.ts';
 import {
   createRateLimiter,
@@ -193,7 +197,46 @@ masterRouter.get('/me', requireMasterAuth, (req: MasterAuthenticatedRequest, res
   return res.json({ master: formatMasterProfile(req.masterAccount!) });
 });
 
+function getPlatformCurrency(): string {
+  return process.env.WINGO_CURRENCY || 'USD';
+}
+
+function resolveDateRange(preset: string, fromStr?: string, toStr?: string): { start: Date | null; end: Date | null } {
+  const now = new Date();
+  const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+  const endOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999));
+
+  if (preset === 'today') {
+    return { start: startOfToday, end: endOfToday };
+  }
+  if (preset === 'yesterday') {
+    const start = new Date(startOfToday.getTime() - 86400000);
+    const end = new Date(startOfToday.getTime() - 1);
+    return { start, end };
+  }
+  if (preset === '7d') {
+    const start = new Date(startOfToday.getTime() - 6 * 86400000);
+    return { start, end: endOfToday };
+  }
+  if (preset === '30d') {
+    const start = new Date(startOfToday.getTime() - 29 * 86400000);
+    return { start, end: endOfToday };
+  }
+  if (preset === 'custom') {
+    const start = fromStr && /^\d{4}-\d{2}-\d{2}$/.test(fromStr) ? new Date(`${fromStr}T00:00:00.000Z`) : null;
+    const end = toStr && /^\d{4}-\d{2}-\d{2}$/.test(toStr) ? new Date(`${toStr}T23:59:59.999Z`) : null;
+    return { start, end };
+  }
+  return { start: null, end: null };
+}
+
+function toMoneyNumber(val: unknown): number {
+  const n = Number(val ?? 0);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
 masterRouter.get('/dashboard', requireMasterAuth, async (req: MasterAuthenticatedRequest, res) => {
+  const masterId = req.masterAccount!.id;
   try {
     const rows = await db
       .select({
@@ -206,7 +249,7 @@ masterRouter.get('/dashboard', requireMasterAuth, async (req: MasterAuthenticate
       })
       .from(masterCustomers)
       .innerJoin(users, eq(masterCustomers.playerId, users.id))
-      .where(eq(masterCustomers.masterId, req.masterAccount!.id))
+      .where(eq(masterCustomers.masterId, masterId))
       .orderBy(desc(masterCustomers.attributedAt))
       .limit(200);
 
@@ -215,22 +258,590 @@ masterRouter.get('/dashboard', requireMasterAuth, async (req: MasterAuthenticate
       username: r.username || r.displayName || `Player#${r.id}`,
       status: r.status,
       registeredAt: r.registeredAt,
+      attributedAt: r.attributedAt,
     }));
 
-    const totalCustomers = customers.length;
-    const activeCustomers = customers.filter((c) => c.status === 'active').length;
+    const [customerCounts] = await db
+      .select({
+        totalCustomers: sql<number>`count(*)::int`,
+        activeCustomers: sql<number>`count(*) filter (where ${users.status} = 'active')::int`,
+      })
+      .from(masterCustomers)
+      .innerJoin(users, eq(masterCustomers.playerId, users.id))
+      .where(eq(masterCustomers.masterId, masterId));
+
+    const [depositAgg] = await db
+      .select({
+        totalCompleted: sql<string>`coalesce(sum(${depositRequests.amount}), 0)::numeric(18,2)`,
+        completedCount: sql<number>`count(*)::int`,
+      })
+      .from(depositRequests)
+      .innerJoin(masterCustomers, eq(depositRequests.userId, masterCustomers.playerId))
+      .where(and(eq(masterCustomers.masterId, masterId), eq(depositRequests.status, 'completed')));
+
+    const [withdrawalAgg] = await db
+      .select({
+        totalCompleted: sql<string>`coalesce(sum(${withdrawalRequests.amount}) filter (where ${withdrawalRequests.status} = 'completed'), 0)::numeric(18,2)`,
+        completedCount: sql<number>`count(*) filter (where ${withdrawalRequests.status} = 'completed')::int`,
+        totalPending: sql<string>`coalesce(sum(${withdrawalRequests.amount}) filter (where ${withdrawalRequests.status} in ('pending', 'approved')), 0)::numeric(18,2)`,
+        pendingCount: sql<number>`count(*) filter (where ${withdrawalRequests.status} in ('pending', 'approved'))::int`,
+      })
+      .from(withdrawalRequests)
+      .innerJoin(masterCustomers, eq(withdrawalRequests.userId, masterCustomers.playerId))
+      .where(eq(masterCustomers.masterId, masterId));
+
+    const [betAgg] = await db
+      .select({
+        totalBettingAmount: sql<string>`coalesce(sum(${bets.totalStake}), 0)::numeric(18,2)`,
+        totalBettingPayouts: sql<string>`coalesce(sum(${bets.actualPayout}) filter (where ${bets.status} = 'won'), 0)::numeric(18,2)`,
+        totalBetsCount: sql<number>`count(*)::int`,
+        pendingBetsCount: sql<number>`count(*) filter (where ${bets.status} = 'pending')::int`,
+        wonBetsCount: sql<number>`count(*) filter (where ${bets.status} = 'won')::int`,
+        lostBetsCount: sql<number>`count(*) filter (where ${bets.status} = 'lost')::int`,
+        refundedBetsCount: sql<number>`count(*) filter (where ${bets.status} in ('refunded', 'cancelled'))::int`,
+      })
+      .from(bets)
+      .innerJoin(masterCustomers, eq(bets.userId, masterCustomers.playerId))
+      .where(eq(masterCustomers.masterId, masterId));
 
     return res.json({
       master: formatMasterProfile(req.masterAccount!),
+      currency: getPlatformCurrency(),
       stats: {
-        totalCustomers,
-        activeCustomers,
+        totalCustomers: customerCounts?.totalCustomers || 0,
+        activeCustomers: customerCounts?.activeCustomers || 0,
+        totalDepositsCompleted: toMoneyNumber(depositAgg?.totalCompleted),
+        completedDepositCount: depositAgg?.completedCount || 0,
+        totalWithdrawalsCompleted: toMoneyNumber(withdrawalAgg?.totalCompleted),
+        completedWithdrawalCount: withdrawalAgg?.completedCount || 0,
+        totalWithdrawalsPending: toMoneyNumber(withdrawalAgg?.totalPending),
+        pendingWithdrawalCount: withdrawalAgg?.pendingCount || 0,
+        totalBettingAmount: toMoneyNumber(betAgg?.totalBettingAmount),
+        totalBettingPayouts: toMoneyNumber(betAgg?.totalBettingPayouts),
+        totalBetsCount: betAgg?.totalBetsCount || 0,
+        pendingBetsCount: betAgg?.pendingBetsCount || 0,
+        wonBetsCount: betAgg?.wonBetsCount || 0,
+        lostBetsCount: betAgg?.lostBetsCount || 0,
+        refundedBetsCount: betAgg?.refundedBetsCount || 0,
       },
       customers,
     });
   } catch (error) {
     console.error('Master dashboard error:', error);
     return res.status(500).json({ error: 'Unable to load Master dashboard.' });
+  }
+});
+
+masterRouter.get('/customers', requireMasterAuth, async (req: MasterAuthenticatedRequest, res) => {
+  const schema = z.object({
+    search: z.string().trim().max(80).optional().default(''),
+    from: z.string().trim().optional(),
+    to: z.string().trim().optional(),
+    sortBy: z.enum(['registeredAt', 'attributedAt', 'username', 'totalDeposits', 'totalWithdrawals', 'totalBetting']).optional().default('attributedAt'),
+    sortDir: z.enum(['asc', 'desc']).optional().default('desc'),
+    page: z.coerce.number().int().min(1).max(500).optional().default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).optional().default(20),
+  });
+  const parsed = schema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid customer query parameters.' });
+  }
+
+  const { search, from, to, sortBy, sortDir, page, pageSize } = parsed.data;
+  const masterId = req.masterAccount!.id;
+  const { start, end } = resolveDateRange(from || to ? 'custom' : 'all', from, to);
+
+  try {
+    const baseConditions: any[] = [eq(masterCustomers.masterId, masterId)];
+    if (search) {
+      baseConditions.push(or(ilike(users.username, `%${search}%`), ilike(users.displayName, `%${search}%`)));
+    }
+    if (start) baseConditions.push(gte(masterCustomers.attributedAt, start));
+    if (end) baseConditions.push(lte(masterCustomers.attributedAt, end));
+
+    const customerRows = await db
+      .select({
+        playerId: users.id,
+        username: users.username,
+        displayName: users.displayName,
+        status: users.status,
+        registeredAt: users.createdAt,
+        attributedAt: masterCustomers.attributedAt,
+      })
+      .from(masterCustomers)
+      .innerJoin(users, eq(masterCustomers.playerId, users.id))
+      .where(and(...baseConditions));
+
+    const playerIds = customerRows.map((c) => c.playerId);
+    const depMap = new Map<number, number>();
+    const wdMap = new Map<number, number>();
+    const betMap = new Map<number, number>();
+
+    if (playerIds.length > 0) {
+      const depRows = await db
+        .select({
+          userId: depositRequests.userId,
+          total: sql<string>`coalesce(sum(${depositRequests.amount}), 0)::numeric(18,2)`,
+        })
+        .from(depositRequests)
+        .where(and(inArray(depositRequests.userId, playerIds), eq(depositRequests.status, 'completed')))
+        .groupBy(depositRequests.userId);
+      for (const r of depRows) depMap.set(r.userId, toMoneyNumber(r.total));
+
+      const wdRows = await db
+        .select({
+          userId: withdrawalRequests.userId,
+          total: sql<string>`coalesce(sum(${withdrawalRequests.amount}), 0)::numeric(18,2)`,
+        })
+        .from(withdrawalRequests)
+        .where(and(inArray(withdrawalRequests.userId, playerIds), eq(withdrawalRequests.status, 'completed')))
+        .groupBy(withdrawalRequests.userId);
+      for (const r of wdRows) wdMap.set(r.userId, toMoneyNumber(r.total));
+
+      const betRows = await db
+        .select({
+          userId: bets.userId,
+          total: sql<string>`coalesce(sum(${bets.totalStake}), 0)::numeric(18,2)`,
+        })
+        .from(bets)
+        .where(inArray(bets.userId, playerIds))
+        .groupBy(bets.userId);
+      for (const r of betRows) betMap.set(r.userId, toMoneyNumber(r.total));
+    }
+
+    const enriched = customerRows.map((c) => ({
+      username: c.username || c.displayName || `Player#${c.playerId}`,
+      status: c.status,
+      registeredAt: c.registeredAt,
+      attributedAt: c.attributedAt,
+      totalDeposits: depMap.get(c.playerId) || 0,
+      totalWithdrawals: wdMap.get(c.playerId) || 0,
+      totalBetting: betMap.get(c.playerId) || 0,
+    }));
+
+    const dir = sortDir === 'asc' ? 1 : -1;
+    enriched.sort((a, b) => {
+      if (sortBy === 'username') return a.username.localeCompare(b.username) * dir;
+      if (sortBy === 'registeredAt') return (new Date(a.registeredAt).getTime() - new Date(b.registeredAt).getTime()) * dir;
+      if (sortBy === 'attributedAt') return (new Date(a.attributedAt).getTime() - new Date(b.attributedAt).getTime()) * dir;
+      if (sortBy === 'totalDeposits') return (a.totalDeposits - b.totalDeposits) * dir;
+      if (sortBy === 'totalWithdrawals') return (a.totalWithdrawals - b.totalWithdrawals) * dir;
+      return (a.totalBetting - b.totalBetting) * dir;
+    });
+
+    const total = enriched.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const offset = (page - 1) * pageSize;
+    const items = enriched.slice(offset, offset + pageSize);
+
+    return res.json({
+      currency: getPlatformCurrency(),
+      items,
+      pagination: { page, pageSize, total, totalPages },
+    });
+  } catch (error) {
+    console.error('Master customers list error:', error);
+    return res.status(500).json({ error: 'Unable to load attributed customers.' });
+  }
+});
+
+masterRouter.get('/reports/financial', requireMasterAuth, async (req: MasterAuthenticatedRequest, res) => {
+  const schema = z.object({
+    preset: z.enum(['today', 'yesterday', '7d', '30d', 'custom', 'all']).optional().default('30d'),
+    from: z.string().trim().optional(),
+    to: z.string().trim().optional(),
+    search: z.string().trim().max(80).optional().default(''),
+    page: z.coerce.number().int().min(1).max(500).optional().default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).optional().default(20),
+  });
+  const parsed = schema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid financial report filters.' });
+  }
+
+  const { preset, from, to, search, page, pageSize } = parsed.data;
+  const masterId = req.masterAccount!.id;
+  const { start, end } = resolveDateRange(preset, from, to);
+
+  try {
+    const custConditions: any[] = [eq(masterCustomers.masterId, masterId)];
+    if (search) {
+      custConditions.push(or(ilike(users.username, `%${search}%`), ilike(users.displayName, `%${search}%`)));
+    }
+    const customerRows = await db
+      .select({
+        playerId: users.id,
+        username: users.username,
+        displayName: users.displayName,
+        status: users.status,
+        registeredAt: users.createdAt,
+        attributedAt: masterCustomers.attributedAt,
+      })
+      .from(masterCustomers)
+      .innerJoin(users, eq(masterCustomers.playerId, users.id))
+      .where(and(...custConditions))
+      .orderBy(desc(masterCustomers.attributedAt));
+
+    const playerIds = customerRows.map((c) => c.playerId);
+
+    const depMap = new Map<number, { amount: number; count: number }>();
+    const wdCompMap = new Map<number, { amount: number; count: number }>();
+    const wdPendMap = new Map<number, { amount: number; count: number }>();
+    const betMap = new Map<
+      number,
+      { stake: number; payout: number; total: number; pending: number; won: number; lost: number; refunded: number }
+    >();
+
+    if (playerIds.length > 0) {
+      const depConds: any[] = [inArray(depositRequests.userId, playerIds), eq(depositRequests.status, 'completed')];
+      if (start) depConds.push(gte(sql`coalesce(${depositRequests.completedAt}, ${depositRequests.createdAt})`, start));
+      if (end) depConds.push(lte(sql`coalesce(${depositRequests.completedAt}, ${depositRequests.createdAt})`, end));
+
+      const depRows = await db
+        .select({
+          userId: depositRequests.userId,
+          total: sql<string>`coalesce(sum(${depositRequests.amount}), 0)::numeric(18,2)`,
+          cnt: sql<number>`count(*)::int`,
+        })
+        .from(depositRequests)
+        .where(and(...depConds))
+        .groupBy(depositRequests.userId);
+      for (const r of depRows) depMap.set(r.userId, { amount: toMoneyNumber(r.total), count: r.cnt });
+
+      const wdCompConds: any[] = [inArray(withdrawalRequests.userId, playerIds), eq(withdrawalRequests.status, 'completed')];
+      if (start) wdCompConds.push(gte(sql`coalesce(${withdrawalRequests.completedAt}, ${withdrawalRequests.createdAt})`, start));
+      if (end) wdCompConds.push(lte(sql`coalesce(${withdrawalRequests.completedAt}, ${withdrawalRequests.createdAt})`, end));
+
+      const wdCompRows = await db
+        .select({
+          userId: withdrawalRequests.userId,
+          total: sql<string>`coalesce(sum(${withdrawalRequests.amount}), 0)::numeric(18,2)`,
+          cnt: sql<number>`count(*)::int`,
+        })
+        .from(withdrawalRequests)
+        .where(and(...wdCompConds))
+        .groupBy(withdrawalRequests.userId);
+      for (const r of wdCompRows) wdCompMap.set(r.userId, { amount: toMoneyNumber(r.total), count: r.cnt });
+
+      const wdPendConds: any[] = [
+        inArray(withdrawalRequests.userId, playerIds),
+        inArray(withdrawalRequests.status, ['pending', 'approved']),
+      ];
+      if (start) wdPendConds.push(gte(withdrawalRequests.createdAt, start));
+      if (end) wdPendConds.push(lte(withdrawalRequests.createdAt, end));
+
+      const wdPendRows = await db
+        .select({
+          userId: withdrawalRequests.userId,
+          total: sql<string>`coalesce(sum(${withdrawalRequests.amount}), 0)::numeric(18,2)`,
+          cnt: sql<number>`count(*)::int`,
+        })
+        .from(withdrawalRequests)
+        .where(and(...wdPendConds))
+        .groupBy(withdrawalRequests.userId);
+      for (const r of wdPendRows) wdPendMap.set(r.userId, { amount: toMoneyNumber(r.total), count: r.cnt });
+
+      const betConds: any[] = [inArray(bets.userId, playerIds)];
+      if (start) betConds.push(gte(bets.createdAt, start));
+      if (end) betConds.push(lte(bets.createdAt, end));
+
+      const betRows = await db
+        .select({
+          userId: bets.userId,
+          stake: sql<string>`coalesce(sum(${bets.totalStake}), 0)::numeric(18,2)`,
+          payout: sql<string>`coalesce(sum(${bets.actualPayout}) filter (where ${bets.status} = 'won'), 0)::numeric(18,2)`,
+          total: sql<number>`count(*)::int`,
+          pending: sql<number>`count(*) filter (where ${bets.status} = 'pending')::int`,
+          won: sql<number>`count(*) filter (where ${bets.status} = 'won')::int`,
+          lost: sql<number>`count(*) filter (where ${bets.status} = 'lost')::int`,
+          refunded: sql<number>`count(*) filter (where ${bets.status} in ('refunded', 'cancelled'))::int`,
+        })
+        .from(bets)
+        .where(and(...betConds))
+        .groupBy(bets.userId);
+      for (const r of betRows) {
+        betMap.set(r.userId, {
+          stake: toMoneyNumber(r.stake),
+          payout: toMoneyNumber(r.payout),
+          total: r.total,
+          pending: r.pending,
+          won: r.won,
+          lost: r.lost,
+          refunded: r.refunded,
+        });
+      }
+    }
+
+    let totalDepositsCompleted = 0;
+    let completedDepositCount = 0;
+    let totalWithdrawalsCompleted = 0;
+    let completedWithdrawalCount = 0;
+    let totalWithdrawalsPending = 0;
+    let pendingWithdrawalCount = 0;
+    let totalBettingAmount = 0;
+    let totalBettingPayouts = 0;
+    let totalBetsCount = 0;
+    let pendingBetsCount = 0;
+    let wonBetsCount = 0;
+    let lostBetsCount = 0;
+    let refundedBetsCount = 0;
+
+    const perCustomer = customerRows.map((c) => {
+      const dep = depMap.get(c.playerId) || { amount: 0, count: 0 };
+      const wdc = wdCompMap.get(c.playerId) || { amount: 0, count: 0 };
+      const wdp = wdPendMap.get(c.playerId) || { amount: 0, count: 0 };
+      const b = betMap.get(c.playerId) || {
+        stake: 0,
+        payout: 0,
+        total: 0,
+        pending: 0,
+        won: 0,
+        lost: 0,
+        refunded: 0,
+      };
+
+      totalDepositsCompleted += dep.amount;
+      completedDepositCount += dep.count;
+      totalWithdrawalsCompleted += wdc.amount;
+      completedWithdrawalCount += wdc.count;
+      totalWithdrawalsPending += wdp.amount;
+      pendingWithdrawalCount += wdp.count;
+      totalBettingAmount += b.stake;
+      totalBettingPayouts += b.payout;
+      totalBetsCount += b.total;
+      pendingBetsCount += b.pending;
+      wonBetsCount += b.won;
+      lostBetsCount += b.lost;
+      refundedBetsCount += b.refunded;
+
+      return {
+        username: c.username || c.displayName || `Player#${c.playerId}`,
+        status: c.status,
+        registeredAt: c.registeredAt,
+        attributedAt: c.attributedAt,
+        totalDeposits: dep.amount,
+        totalWithdrawalsCompleted: wdc.amount,
+        totalWithdrawalsPending: wdp.amount,
+        totalBettingAmount: b.stake,
+        totalBettingPayouts: b.payout,
+      };
+    });
+
+    await recordMasterAudit({
+      masterId,
+      action: 'master.financial_report_viewed',
+      details: { preset, from: from || null, to: to || null, search: search || null },
+      ipAddress: getClientIp(req),
+    });
+
+    const total = perCustomer.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const offset = (page - 1) * pageSize;
+
+    return res.json({
+      currency: getPlatformCurrency(),
+      range: { preset, start: start?.toISOString() || null, end: end?.toISOString() || null },
+      summary: {
+        totalDepositsCompleted: toMoneyNumber(totalDepositsCompleted),
+        completedDepositCount,
+        totalWithdrawalsCompleted: toMoneyNumber(totalWithdrawalsCompleted),
+        completedWithdrawalCount,
+        totalWithdrawalsPending: toMoneyNumber(totalWithdrawalsPending),
+        pendingWithdrawalCount,
+        totalBettingAmount: toMoneyNumber(totalBettingAmount),
+        totalBettingPayouts: toMoneyNumber(totalBettingPayouts),
+        netGamingResult: toMoneyNumber(totalBettingAmount - totalBettingPayouts),
+        totalBetsCount,
+        pendingBetsCount,
+        wonBetsCount,
+        lostBetsCount,
+        refundedBetsCount,
+      },
+      customers: perCustomer.slice(offset, offset + pageSize),
+      pagination: { page, pageSize, total, totalPages },
+    });
+  } catch (error) {
+    console.error('Master financial report error:', error);
+    return res.status(500).json({ error: 'Unable to load Customer Financial Reports.' });
+  }
+});
+
+masterRouter.get('/betting-history', requireMasterAuth, async (req: MasterAuthenticatedRequest, res) => {
+  const schema = z.object({
+    username: z.string().trim().max(80).optional().default(''),
+    periodId: z.string().trim().max(64).optional().default(''),
+    mode: z.enum(['all', '30s', '1m', '3m', '5m']).optional().default('all'),
+    status: z.enum(['all', 'pending', 'won', 'lost', 'refunded', 'cancelled']).optional().default('all'),
+    from: z.string().trim().optional(),
+    to: z.string().trim().optional(),
+    sortBy: z.enum(['createdAt', 'totalStake', 'actualPayout']).optional().default('createdAt'),
+    sortDir: z.enum(['asc', 'desc']).optional().default('desc'),
+    page: z.coerce.number().int().min(1).max(500).optional().default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).optional().default(20),
+  });
+  const parsed = schema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid betting history filters.' });
+  }
+
+  const { username, periodId, mode, status, from, to, sortBy, sortDir, page, pageSize } = parsed.data;
+  const masterId = req.masterAccount!.id;
+  const { start, end } = resolveDateRange(from || to ? 'custom' : 'all', from, to);
+
+  try {
+    const conds: any[] = [eq(masterCustomers.masterId, masterId)];
+    if (username) {
+      conds.push(or(ilike(users.username, `%${username}%`), ilike(users.displayName, `%${username}%`)));
+    }
+    if (periodId) conds.push(ilike(bets.periodId, `%${periodId}%`));
+    if (mode !== 'all') conds.push(eq(bets.mode, mode));
+    if (status !== 'all') conds.push(eq(bets.status, status));
+    if (start) conds.push(gte(bets.createdAt, start));
+    if (end) conds.push(lte(bets.createdAt, end));
+
+    const [{ total }] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(bets)
+      .innerJoin(users, eq(bets.userId, users.id))
+      .innerJoin(masterCustomers, eq(masterCustomers.playerId, users.id))
+      .where(and(...conds));
+
+    const orderColumn =
+      sortBy === 'totalStake'
+        ? bets.totalStake
+        : sortBy === 'actualPayout'
+        ? bets.actualPayout
+        : bets.createdAt;
+    const orderExpr = sortDir === 'asc' ? asc(orderColumn) : desc(orderColumn);
+
+    const rows = await db
+      .select({
+        id: bets.id,
+        username: users.username,
+        displayName: users.displayName,
+        mode: bets.mode,
+        periodId: bets.periodId,
+        createdAt: bets.createdAt,
+        category: bets.category,
+        selection: bets.selection,
+        totalStake: bets.totalStake,
+        status: bets.status,
+        actualPayout: bets.actualPayout,
+        winningNumber: gameRounds.winningNumber,
+        winningColors: gameRounds.winningColors,
+        winningSize: gameRounds.winningSize,
+        roundStatus: gameRounds.status,
+      })
+      .from(bets)
+      .innerJoin(users, eq(bets.userId, users.id))
+      .innerJoin(masterCustomers, eq(masterCustomers.playerId, users.id))
+      .leftJoin(gameRounds, eq(bets.roundId, gameRounds.id))
+      .where(and(...conds))
+      .orderBy(orderExpr, desc(bets.id))
+      .limit(pageSize)
+      .offset((page - 1) * pageSize);
+
+    return res.json({
+      currency: getPlatformCurrency(),
+      items: rows.map((r) => ({
+        id: r.id,
+        username: r.username || r.displayName || 'Player',
+        mode: r.mode,
+        periodId: r.periodId,
+        createdAt: r.createdAt,
+        category: r.category,
+        selection: r.selection,
+        totalStake: toMoneyNumber(r.totalStake),
+        status: r.status,
+        actualPayout: toMoneyNumber(r.actualPayout),
+        roundResult: {
+          winningNumber: r.winningNumber,
+          winningColors: r.winningColors,
+          winningSize: r.winningSize,
+          status: r.roundStatus || 'open',
+        },
+      })),
+      pagination: {
+        page,
+        pageSize,
+        total: total || 0,
+        totalPages: Math.max(1, Math.ceil((total || 0) / pageSize)),
+      },
+    });
+  } catch (error) {
+    console.error('Master betting history error:', error);
+    return res.status(500).json({ error: 'Unable to load customer betting history.' });
+  }
+});
+
+masterRouter.get('/game-results', requireMasterAuth, async (req: MasterAuthenticatedRequest, res) => {
+  const schema = z.object({
+    mode: z.enum(['all', '30s', '1m', '3m', '5m']).optional().default('all'),
+    periodId: z.string().trim().max(64).optional().default(''),
+    from: z.string().trim().optional(),
+    to: z.string().trim().optional(),
+    page: z.coerce.number().int().min(1).max(500).optional().default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).optional().default(20),
+  });
+  const parsed = schema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid game results filters.' });
+  }
+
+  const { mode, periodId, from, to, page, pageSize } = parsed.data;
+  const { start, end } = resolveDateRange(from || to ? 'custom' : 'all', from, to);
+
+  try {
+    const conds: any[] = [eq(gameRounds.status, 'settled')];
+    if (mode !== 'all') conds.push(eq(gameRounds.mode, mode));
+    if (periodId) conds.push(ilike(gameRounds.periodId, `%${periodId}%`));
+    if (start) conds.push(gte(sql`coalesce(${gameRounds.settledAt}, ${gameRounds.endsAt})`, start));
+    if (end) conds.push(lte(sql`coalesce(${gameRounds.settledAt}, ${gameRounds.endsAt})`, end));
+
+    const [{ total }] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(gameRounds)
+      .where(and(...conds));
+
+    const rows = await db
+      .select({
+        id: gameRounds.id,
+        mode: gameRounds.mode,
+        periodId: gameRounds.periodId,
+        settledAt: gameRounds.settledAt,
+        endsAt: gameRounds.endsAt,
+        winningNumber: gameRounds.winningNumber,
+        winningColors: gameRounds.winningColors,
+        winningSize: gameRounds.winningSize,
+        status: gameRounds.status,
+      })
+      .from(gameRounds)
+      .where(and(...conds))
+      .orderBy(desc(gameRounds.endsAt))
+      .limit(pageSize)
+      .offset((page - 1) * pageSize);
+
+    return res.json({
+      items: rows.map((r) => ({
+        id: r.id,
+        mode: r.mode,
+        periodId: r.periodId,
+        resultAt: r.settledAt || r.endsAt,
+        winningNumber: r.winningNumber,
+        winningColors: r.winningColors,
+        winningSize: r.winningSize,
+        status: r.status,
+      })),
+      pagination: {
+        page,
+        pageSize,
+        total: total || 0,
+        totalPages: Math.max(1, Math.ceil((total || 0) / pageSize)),
+      },
+    });
+  } catch (error) {
+    console.error('Master game results error:', error);
+    return res.status(500).json({ error: 'Unable to load official game results.' });
   }
 });
 
