@@ -45,7 +45,10 @@ export async function getVerificationProviderStatus() {
   };
 }
 
-export type RegistrationApprovalMode = 'manual_admin_approval' | 'verified_sms_registration';
+export type RegistrationApprovalMode =
+  | 'verified_email_registration'
+  | 'manual_admin_approval'
+  | 'verified_sms_registration';
 
 export async function getRegistrationPolicy(): Promise<{ mode: RegistrationApprovalMode }> {
   try {
@@ -55,13 +58,16 @@ export async function getRegistrationPolicy(): Promise<{ mode: RegistrationAppro
       .where(eq(platformSettings.key, 'registration_policy'))
       .limit(1);
     const val = row?.valueJson as { mode?: string } | undefined;
+    if (val?.mode === 'manual_admin_approval') {
+      return { mode: 'manual_admin_approval' };
+    }
     if (val?.mode === 'verified_sms_registration') {
       return { mode: 'verified_sms_registration' };
     }
   } catch {
-    // Fallback to default manual admin approval if settings lookup fails
+    // Fallback to automatic activation for verified & eligible Gmail accounts
   }
-  return { mode: 'manual_admin_approval' };
+  return { mode: 'verified_email_registration' };
 }
 
 const registerSchema = z.object({
@@ -444,10 +450,15 @@ authRouter.post('/register', authLimiter, async (req, res) => {
     const verifiedOtpId = otpRecord.id;
 
     const otpVerified = verifiedOtpId !== null;
+    const eligible = Boolean(
+      data.ageConfirmed === true &&
+        data.acceptedTerms === true &&
+        !BLOCKED_JURISDICTIONS.has(data.jurisdictionCode.toUpperCase())
+    );
     const requiresManualApproval = policy.mode === 'manual_admin_approval';
     const nextStatus = requiresManualApproval
       ? 'pending_approval'
-      : otpVerified
+      : otpVerified && eligible
       ? 'active'
       : 'pending_verification';
 
@@ -506,15 +517,14 @@ authRouter.post('/register', authLimiter, async (req, res) => {
 
     if (created.status === 'active') {
       const wallet = await ensureWallet(created.id);
-      const session = await createSessionForUser(created.id, req, false);
       return res.status(201).json({
-        message: 'Account verified and activated.',
+        message: 'Registration Successful! Your account is ready. You can now log in.',
         requiresVerification: false,
         requiresApproval: false,
+        accountActive: true,
         approvalMode: policy.mode,
         verificationProviderConfigured: providerConfigured,
-        token: session.token,
-        expiresAt: session.expiresAt,
+        identifier: normalizedEmail,
         user: sanitizeUserProfile(created),
         wallet,
       });
