@@ -5,7 +5,7 @@ import { db } from '../db/index.ts';
 import { platformSettings } from '../db/schema.ts';
 import { decryptSensitive, encryptSensitive } from './crypto.ts';
 
-export type EmailProviderType = 'brevo_smtp' | 'gmail_smtp' | 'custom_smtp';
+export type EmailProviderType = 'brevo_https_api' | 'brevo_smtp' | 'gmail_smtp' | 'custom_smtp';
 export type SmsProviderType = 'twilio_verify' | 'custom_http';
 
 export interface StoredEmailConfig {
@@ -115,12 +115,58 @@ async function writeSetting(key: string, value: unknown, userId: number | null) 
   }
 }
 
+function getBrevoApiKey(): string {
+  return process.env.BREVO_API_KEY?.trim() || '';
+}
+
+async function sendViaBrevoHttpsApi(params: {
+  apiKey: string;
+  fromEmail: string;
+  senderName: string;
+  toEmail: string;
+  subject: string;
+  textContent: string;
+}): Promise<{ messageId?: string; provider: string }> {
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'api-key': params.apiKey,
+    },
+    body: JSON.stringify({
+      sender: {
+        name: params.senderName || 'WinGo777',
+        email: params.fromEmail,
+      },
+      to: [{ email: params.toEmail }],
+      subject: params.subject,
+      textContent: params.textContent,
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const body: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const reason = body?.message || body?.code || `Brevo API error (${res.status})`;
+    throw new Error(String(reason).slice(0, 240));
+  }
+
+  return {
+    messageId: typeof body?.messageId === 'string' ? body.messageId : undefined,
+    provider: 'brevo_https_api',
+  };
+}
+
 export async function getEffectiveEmailConfig(): Promise<{
   config: StoredEmailConfig;
   password: string;
   source: 'database' | 'env' | 'none';
 }> {
   const stored = await readSetting<StoredEmailConfig>('email_provider_config');
+  const brevoApiKey = getBrevoApiKey();
+  const envFrom = process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim() || '';
+
   if (stored && stored.host && stored.username) {
     const decrypted = stored.passwordEncrypted ? decryptSensitive(stored.passwordEncrypted) : '';
     return {
@@ -129,10 +175,28 @@ export async function getEffectiveEmailConfig(): Promise<{
       source: 'database',
     };
   }
+  if (brevoApiKey && envFrom) {
+    return {
+      config: {
+        provider: 'brevo_https_api',
+        host: 'api.brevo.com',
+        port: 443,
+        username: envFrom,
+        passwordEncrypted: '',
+        fromEmail: envFrom,
+        senderName: 'WinGo777',
+        enabled: true,
+        lastTestStatus: 'ok',
+        lastTestAt: null,
+        lastError: null,
+      },
+      password: '',
+      source: 'env',
+    };
+  }
   const envHost = process.env.SMTP_HOST?.trim() || '';
   const envUser = process.env.SMTP_USER?.trim() || '';
   const envPass = process.env.SMTP_PASS?.trim() || '';
-  const envFrom = process.env.SMTP_FROM?.trim() || envUser;
   if (envHost && envUser && envPass) {
     return {
       config: {
@@ -248,20 +312,26 @@ export async function getEffectiveSmsConfig(): Promise<{
 
 export async function getVerificationProviderSummary() {
   const [emailEff, smsEff] = await Promise.all([getEffectiveEmailConfig(), getEffectiveSmsConfig()]);
-  const emailHasCreds = Boolean(
-    emailEff.config.enabled &&
-      emailEff.config.host &&
-      emailEff.config.username &&
-      emailEff.password &&
-      emailEff.config.fromEmail
-  );
+  const brevoApiKey = getBrevoApiKey();
+  const brevoFrom = emailEff.config.fromEmail || process.env.SMTP_FROM?.trim() || '';
+  const usingBrevoApi = Boolean(brevoApiKey && brevoFrom && emailEff.config.enabled);
+
+  const emailHasCreds = usingBrevoApi
+    ? true
+    : Boolean(
+        emailEff.config.enabled &&
+          emailEff.config.host &&
+          emailEff.config.username &&
+          emailEff.password &&
+          emailEff.config.fromEmail
+      );
   const emailStatus: 'configured' | 'error' | 'not_configured' = !emailHasCreds
     ? emailEff.config.lastTestStatus === 'error'
       ? 'error'
       : 'not_configured'
     : emailEff.config.lastTestStatus === 'error'
       ? 'error'
-      : emailEff.config.lastTestStatus === 'ok'
+      : usingBrevoApi || emailEff.config.lastTestStatus === 'ok'
         ? 'configured'
         : 'not_configured';
 
@@ -288,7 +358,7 @@ export async function getVerificationProviderSummary() {
     smsConfigured: smsStatus === 'configured',
     emailStatus,
     smsStatus,
-    emailTransport: 'SMTP (Nodemailer)',
+    emailTransport: usingBrevoApi ? 'Brevo HTTPS API (Port 443)' : 'SMTP (Nodemailer)',
     smsTransport: smsEff.config.provider === 'twilio_verify' ? 'Twilio Verify HTTPS API' : 'Custom HTTP SMS Gateway',
     email: {
       provider: emailEff.config.provider,
@@ -405,6 +475,59 @@ function buildSmtpTransport(config: StoredEmailConfig, password: string) {
 
 export async function testEmailProvider(testTo: string | undefined, userId: number) {
   const { config, password } = await getEffectiveEmailConfig();
+  const brevoApiKey = getBrevoApiKey();
+  const effectiveFrom = config.fromEmail || process.env.SMTP_FROM?.trim() || '';
+
+  if (brevoApiKey && effectiveFrom) {
+    try {
+      let messageId: string | undefined;
+      if (testTo && testTo.trim()) {
+        const sent = await sendViaBrevoHttpsApi({
+          apiKey: brevoApiKey,
+          fromEmail: effectiveFrom,
+          senderName: config.senderName || 'WinGo777',
+          toEmail: testTo.trim(),
+          subject: 'WinGo777 Brevo HTTPS API Test',
+          textContent: 'Your WinGo777 Brevo HTTPS Email API configuration is verified and working.',
+        });
+        messageId = sent.messageId;
+      } else {
+        const acctRes = await fetch('https://api.brevo.com/v3/account', {
+          headers: { accept: 'application/json', 'api-key': brevoApiKey },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!acctRes.ok) {
+          const errBody: any = await acctRes.json().catch(() => ({}));
+          throw new Error(errBody?.message || `Brevo API key check failed (${acctRes.status})`);
+        }
+      }
+
+      const updated: StoredEmailConfig = {
+        ...config,
+        provider: 'brevo_https_api',
+        host: 'api.brevo.com',
+        port: 443,
+        fromEmail: effectiveFrom,
+        enabled: true,
+        lastTestStatus: 'ok',
+        lastTestAt: new Date().toISOString(),
+        lastError: null,
+      };
+      await writeSetting('email_provider_config', updated, userId);
+      return { ok: true, messageId, summary: await getVerificationProviderSummary() };
+    } catch (err: any) {
+      const errMsg = String(err?.message || 'Brevo HTTPS API test failed').slice(0, 240);
+      const updated: StoredEmailConfig = {
+        ...config,
+        lastTestStatus: 'error',
+        lastTestAt: new Date().toISOString(),
+        lastError: errMsg,
+      };
+      await writeSetting('email_provider_config', updated, userId);
+      throw new Error(errMsg);
+    }
+  }
+
   if (!config.host || !config.username || !password || !config.fromEmail) {
     throw new Error('SMTP host, username, password, and sender email are required before testing.');
   }
@@ -446,12 +569,29 @@ export async function testEmailProvider(testTo: string | undefined, userId: numb
 
 export async function sendEmailOtp(toEmail: string, code: string): Promise<{ messageId?: string; provider: string }> {
   const { config, password } = await getEffectiveEmailConfig();
+  const brevoApiKey = getBrevoApiKey();
+  const effectiveFrom = config.fromEmail || process.env.SMTP_FROM?.trim() || '';
+  const text = `Your WinGo777 verification code is: ${code}. This code expires in 5 minutes. Do not share this code.`;
+
+  if (brevoApiKey) {
+    if (!config.enabled || !effectiveFrom) {
+      throw new Error('Email verification sender is not configured.');
+    }
+    return sendViaBrevoHttpsApi({
+      apiKey: brevoApiKey,
+      fromEmail: effectiveFrom,
+      senderName: config.senderName || 'WinGo777',
+      toEmail,
+      subject: 'WinGo777 Verification Code',
+      textContent: text,
+    });
+  }
+
   if (!config.enabled || !config.host || !config.username || !password || !config.fromEmail) {
     throw new Error('Email verification provider is not configured.');
   }
 
   const transporter = buildSmtpTransport(config, password);
-  const text = `Your WinGo777 verification code is: ${code}. This code expires in 5 minutes. Do not share this code.`;
   const info = await transporter.sendMail({
     from: `"${config.senderName || 'WinGo777'}" <${config.fromEmail}>`,
     to: toEmail,
