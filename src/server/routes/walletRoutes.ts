@@ -59,7 +59,10 @@ export interface WithdrawalRailConfig {
   enabled: boolean;
   minAmount: number;
   maxAmount: number;
+  feePercent?: number;
+  flatFee?: number;
   providerLabel: string;
+  supportedCountries?: string[];
 }
 
 // All payment channels default to NOT CONFIGURED and DISABLED until an authorized administrator
@@ -189,7 +192,10 @@ export async function getWithdrawalRailConfig(): Promise<WithdrawalRailConfig> {
         enabled: Boolean(val.enabled) && Boolean(val.configured),
         minAmount: Number(val.minAmount || 10),
         maxAmount: Number(val.maxAmount || 50000),
+        feePercent: Number(val.feePercent || 0),
+        flatFee: Number(val.flatFee || 0),
         providerLabel: String(val.providerLabel || (val.configured ? 'Configured Bank Payout' : 'Not configured')),
+        supportedCountries: Array.isArray(val.supportedCountries) ? val.supportedCountries.map(String) : undefined,
       };
     }
     return DEFAULT_WITHDRAWAL_RAIL;
@@ -225,8 +231,21 @@ walletRouter.get('/summary', requireAuth, async (req: AuthenticatedRequest, res)
       .limit(pageSize)
       .offset((page - 1) * pageSize);
 
+    const [pendingWdRow] = await db
+      .select({
+        total: sql<string>`COALESCE(SUM(${withdrawalRequests.amount}::numeric), 0)::text`,
+      })
+      .from(withdrawalRequests)
+      .where(
+        and(
+          eq(withdrawalRequests.userId, req.authUser!.id),
+          sql`${withdrawalRequests.status} IN ('pending', 'approved')`
+        )
+      );
+
     return res.json({
       wallet,
+      pendingWithdrawals: pendingWdRow?.total || '0.00',
       page,
       pageSize,
       total: countRow?.total || 0,
@@ -499,6 +518,57 @@ walletRouter.get('/deposits', requireAuth, async (req: AuthenticatedRequest, res
   }
 });
 
+const BANK_COUNTRIES = ['IN', 'KH', 'US', 'GB', 'SG', 'GLOBAL'] as const;
+
+function isValidIban(raw: string): boolean {
+  const cleaned = raw.replace(/\s+/g, '').toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(cleaned)) return false;
+  const rearranged = cleaned.slice(4) + cleaned.slice(0, 4);
+  let remainder = 0;
+  for (const ch of rearranged) {
+    const code = ch.charCodeAt(0);
+    const digits = code >= 65 && code <= 90 ? String(code - 55) : ch;
+    for (const d of digits) {
+      remainder = (remainder * 10 + Number(d)) % 97;
+    }
+  }
+  return remainder === 1;
+}
+
+function validateBankPayload(d: {
+  countryCode: (typeof BANK_COUNTRIES)[number];
+  accountNumber: string;
+  routingCodeValue: string;
+}): string | null {
+  const acctClean = d.accountNumber.replace(/[\s-]+/g, '').toUpperCase();
+  const routeClean = d.routingCodeValue.replace(/[\s-]+/g, '').toUpperCase();
+
+  if (d.countryCode === 'IN') {
+    if (!/^\d{9,18}$/.test(acctClean)) return 'Indian bank account number must be 9 to 18 digits.';
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(routeClean)) return 'Invalid IFSC code format (expected e.g. SBIN0001234).';
+  } else if (d.countryCode === 'US') {
+    if (!/^\d{4,17}$/.test(acctClean)) return 'US bank account number must be 4 to 17 digits.';
+    if (!/^\d{9}$/.test(routeClean)) return 'US ABA routing number must be exactly 9 digits.';
+  } else if (d.countryCode === 'GB') {
+    const validAcct = /^\d{8}$/.test(acctClean) || isValidIban(acctClean);
+    if (!validAcct) return 'UK account must be an 8-digit account number or a valid IBAN.';
+    if (!/^\d{6}$/.test(routeClean) && !/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(routeClean)) {
+      return 'UK routing must be a 6-digit Sort Code or 8/11-character SWIFT/BIC.';
+    }
+  } else if (d.countryCode === 'KH' || d.countryCode === 'SG') {
+    if (!/^[A-Z0-9]{6,24}$/.test(acctClean)) return 'Bank account number must be 6 to 24 alphanumeric characters.';
+    if (!/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(routeClean)) {
+      return 'Invalid SWIFT / BIC code (expected 8 or 11 characters).';
+    }
+  } else if (d.countryCode === 'GLOBAL') {
+    if (!isValidIban(acctClean)) return 'International IBAN is invalid (failed MOD-97 check).';
+    if (!/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(routeClean)) {
+      return 'Invalid SWIFT / BIC code (expected 8 or 11 characters).';
+    }
+  }
+  return null;
+}
+
 // Bank Accounts (Country-specific & AES-256-GCM encrypted at rest)
 walletRouter.get('/bank-accounts', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
@@ -533,10 +603,10 @@ walletRouter.post(
   financeLimiter,
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
-      countryCode: z.enum(['IN', 'KH', 'US', 'GB', 'SG', 'GLOBAL']).default('IN'),
+      countryCode: z.enum(BANK_COUNTRIES).default('IN'),
       bankName: z.string().trim().min(2).max(80),
       recipientName: z.string().trim().min(2).max(80),
-      accountNumber: z.string().trim().min(6).max(34),
+      accountNumber: z.string().trim().min(4).max(34),
       routingCodeLabel: z.string().trim().min(2).max(30).default('IFSC'),
       routingCodeValue: z.string().trim().min(3).max(34),
       phoneNumber: z.string().trim().min(6).max(24),
@@ -549,6 +619,12 @@ walletRouter.post(
     }
 
     const d = parsed.data;
+    const bankErr = validateBankPayload(d);
+    if (bankErr) {
+      return res.status(400).json({ error: bankErr });
+    }
+    const cleanAccount = d.accountNumber.replace(/\s+/g, '').toUpperCase();
+    const cleanRouting = d.routingCodeValue.replace(/\s+/g, '').toUpperCase();
     try {
       const created = await db.transaction(async (tx) => {
         if (d.isDefault) {
@@ -565,10 +641,10 @@ walletRouter.post(
             countryCode: d.countryCode,
             bankName: d.bankName,
             recipientName: d.recipientName,
-            accountNumberEncrypted: encryptSensitive(d.accountNumber),
-            accountNumberMasked: maskAccountNumber(d.accountNumber),
+            accountNumberEncrypted: encryptSensitive(cleanAccount),
+            accountNumberMasked: maskAccountNumber(cleanAccount),
             routingCodeLabel: d.routingCodeLabel,
-            routingCodeValue: d.routingCodeValue.toUpperCase(),
+            routingCodeValue: cleanRouting,
             phoneNumber: d.phoneNumber,
             isDefault: d.isDefault,
           })
@@ -605,6 +681,138 @@ walletRouter.post(
   }
 );
 
+walletRouter.patch(
+  '/bank-accounts/:id',
+  requireAuth,
+  requireVerifiedAccount,
+  financeLimiter,
+  async (req: AuthenticatedRequest, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ error: 'Invalid bank account ID.' });
+    }
+
+    const schema = z.object({
+      countryCode: z.enum(BANK_COUNTRIES).optional(),
+      bankName: z.string().trim().min(2).max(80).optional(),
+      recipientName: z.string().trim().min(2).max(80).optional(),
+      accountNumber: z.string().trim().min(4).max(34).optional(),
+      routingCodeLabel: z.string().trim().min(2).max(30).optional(),
+      routingCodeValue: z.string().trim().min(3).max(34).optional(),
+      phoneNumber: z.string().trim().min(6).max(24).optional(),
+      isDefault: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bank account update.' });
+    }
+
+    try {
+      const [existing] = await db
+        .select()
+        .from(bankAccounts)
+        .where(and(eq(bankAccounts.id, id), eq(bankAccounts.userId, req.authUser!.id)))
+        .limit(1);
+      if (!existing) {
+        return res.status(404).json({ error: 'Bank account not found.' });
+      }
+
+      const d = parsed.data;
+      const changingSensitiveFields =
+        d.countryCode !== undefined ||
+        d.bankName !== undefined ||
+        d.recipientName !== undefined ||
+        d.accountNumber !== undefined ||
+        d.routingCodeValue !== undefined;
+
+      if (changingSensitiveFields) {
+        const activeWithdrawals = await db
+          .select({ id: withdrawalRequests.id })
+          .from(withdrawalRequests)
+          .where(
+            and(
+              eq(withdrawalRequests.bankAccountId, id),
+              eq(withdrawalRequests.userId, req.authUser!.id),
+              sql`${withdrawalRequests.status} IN ('pending', 'approved')`
+            )
+          )
+          .limit(1);
+        if (activeWithdrawals.length > 0) {
+          return res.status(400).json({
+            error: 'Cannot edit bank account details while a withdrawal is pending or approved.',
+          });
+        }
+        const nextCountry = (d.countryCode || existing.countryCode) as (typeof BANK_COUNTRIES)[number];
+        const nextRouting = d.routingCodeValue ?? existing.routingCodeValue;
+        if (d.accountNumber !== undefined) {
+          const bankErr = validateBankPayload({
+            countryCode: nextCountry,
+            accountNumber: d.accountNumber,
+            routingCodeValue: nextRouting,
+          });
+          if (bankErr) return res.status(400).json({ error: bankErr });
+        }
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        if (d.isDefault) {
+          await tx
+            .update(bankAccounts)
+            .set({ isDefault: false })
+            .where(eq(bankAccounts.userId, req.authUser!.id));
+        }
+
+        const updates: Record<string, unknown> = {};
+        if (d.countryCode !== undefined) updates.countryCode = d.countryCode;
+        if (d.bankName !== undefined) updates.bankName = d.bankName;
+        if (d.recipientName !== undefined) updates.recipientName = d.recipientName;
+        if (d.routingCodeLabel !== undefined) updates.routingCodeLabel = d.routingCodeLabel;
+        if (d.routingCodeValue !== undefined) updates.routingCodeValue = d.routingCodeValue.replace(/\s+/g, '').toUpperCase();
+        if (d.phoneNumber !== undefined) updates.phoneNumber = d.phoneNumber;
+        if (d.isDefault !== undefined) updates.isDefault = d.isDefault;
+        if (d.accountNumber !== undefined) {
+          const cleanAcct = d.accountNumber.replace(/\s+/g, '').toUpperCase();
+          updates.accountNumberEncrypted = encryptSensitive(cleanAcct);
+          updates.accountNumberMasked = maskAccountNumber(cleanAcct);
+        }
+
+        const [row] = await tx
+          .update(bankAccounts)
+          .set(updates)
+          .where(and(eq(bankAccounts.id, id), eq(bankAccounts.userId, req.authUser!.id)))
+          .returning({
+            id: bankAccounts.id,
+            countryCode: bankAccounts.countryCode,
+            bankName: bankAccounts.bankName,
+            recipientName: bankAccounts.recipientName,
+            accountNumberMasked: bankAccounts.accountNumberMasked,
+            routingCodeLabel: bankAccounts.routingCodeLabel,
+            routingCodeValue: bankAccounts.routingCodeValue,
+            phoneNumber: bankAccounts.phoneNumber,
+            isDefault: bankAccounts.isDefault,
+            createdAt: bankAccounts.createdAt,
+          });
+        return row;
+      });
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.phone || req.authUser!.username,
+        action: 'bank_account.updated',
+        entityType: 'bank_account',
+        entityId: String(updated.id),
+        details: { countryCode: updated.countryCode, bankName: updated.bankName, masked: updated.accountNumberMasked },
+        ipAddress: req.ip,
+      });
+
+      return res.json({ bankAccount: updated });
+    } catch (error) {
+      console.error('Update bank account error:', error);
+      return res.status(500).json({ error: 'Unable to update bank account.' });
+    }
+  }
+);
+
 walletRouter.delete('/bank-accounts/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const id = parseInt(req.params.id, 10);
   if (!Number.isInteger(id)) {
@@ -612,6 +820,15 @@ walletRouter.delete('/bank-accounts/:id', requireAuth, async (req: Authenticated
   }
 
   try {
+    const [existing] = await db
+      .select({ id: bankAccounts.id, bankName: bankAccounts.bankName, masked: bankAccounts.accountNumberMasked })
+      .from(bankAccounts)
+      .where(and(eq(bankAccounts.id, id), eq(bankAccounts.userId, req.authUser!.id)))
+      .limit(1);
+    if (!existing) {
+      return res.status(404).json({ error: 'Bank account not found.' });
+    }
+
     const activeWithdrawals = await db
       .select({ id: withdrawalRequests.id })
       .from(withdrawalRequests)
@@ -619,18 +836,28 @@ walletRouter.delete('/bank-accounts/:id', requireAuth, async (req: Authenticated
         and(
           eq(withdrawalRequests.bankAccountId, id),
           eq(withdrawalRequests.userId, req.authUser!.id),
-          eq(withdrawalRequests.status, 'pending')
+          sql`${withdrawalRequests.status} IN ('pending', 'approved')`
         )
       )
       .limit(1);
 
     if (activeWithdrawals.length > 0) {
-      return res.status(400).json({ error: 'Cannot remove a bank account with pending withdrawals.' });
+      return res.status(400).json({ error: 'Cannot remove a bank account with active or pending withdrawals.' });
     }
 
     await db
       .delete(bankAccounts)
       .where(and(eq(bankAccounts.id, id), eq(bankAccounts.userId, req.authUser!.id)));
+
+    await recordAuditLog({
+      actorUserId: req.authUser!.id,
+      actorEmail: req.authUser!.email || req.authUser!.phone || req.authUser!.username,
+      action: 'bank_account.deleted',
+      entityType: 'bank_account',
+      entityId: String(id),
+      details: { bankName: existing.bankName, masked: existing.masked },
+      ipAddress: req.ip,
+    });
 
     return res.json({ message: 'Bank account removed.' });
   } catch (error) {
@@ -677,14 +904,25 @@ walletRouter.post(
       if (!bank) {
         return res.status(404).json({ error: 'Selected bank account not found.' });
       }
+      if (rail.supportedCountries && rail.supportedCountries.length > 0 && !rail.supportedCountries.includes(bank.countryCode)) {
+        return res.status(400).json({
+          error: `Withdrawals to ${bank.countryCode} are not supported by the configured payout rail.`,
+        });
+      }
+
+      const feePercent = Number(rail.feePercent || 0);
+      const flatFee = Number(rail.flatFee || 0);
+      const feeAmount = Math.max(0, Number(((parsed.data.amount * feePercent) / 100 + flatFee).toFixed(2)));
+      const netPayout = Math.max(0, Number((parsed.data.amount - feeAmount).toFixed(2)));
 
       const result = await db.transaction(async (tx) => {
         const orderRef = generateRef('WDR');
+        const fullIdemKey = `withdraw:${req.authUser!.id}:${parsed.data.idempotencyKey}`;
         const { wallet, duplicate } = await applyWalletMutationTx(tx, {
           userId: req.authUser!.id,
           type: 'withdrawal',
           amount: -parsed.data.amount,
-          idempotencyKey: `withdraw:${req.authUser!.id}:${parsed.data.idempotencyKey}`,
+          idempotencyKey: fullIdemKey,
           sourceType: 'withdrawal_request',
           sourceId: orderRef,
           note: `Withdrawal request to ${bank.bankName} (${bank.accountNumberMasked})`,
@@ -692,12 +930,28 @@ walletRouter.post(
         });
 
         if (duplicate) {
-          const [existing] = await tx
-            .select()
-            .from(withdrawalRequests)
-            .where(eq(withdrawalRequests.userId, req.authUser!.id))
-            .orderBy(desc(withdrawalRequests.createdAt))
+          const [ledgerRow] = await tx
+            .select({ sourceId: ledgerTransactions.sourceId })
+            .from(ledgerTransactions)
+            .where(eq(ledgerTransactions.idempotencyKey, fullIdemKey))
             .limit(1);
+          const [existing] = ledgerRow?.sourceId
+            ? await tx
+                .select()
+                .from(withdrawalRequests)
+                .where(
+                  and(
+                    eq(withdrawalRequests.orderRef, ledgerRow.sourceId),
+                    eq(withdrawalRequests.userId, req.authUser!.id)
+                  )
+                )
+                .limit(1)
+            : await tx
+                .select()
+                .from(withdrawalRequests)
+                .where(eq(withdrawalRequests.userId, req.authUser!.id))
+                .orderBy(desc(withdrawalRequests.createdAt))
+                .limit(1);
           return { withdrawal: existing, wallet, duplicate: true };
         }
 
@@ -715,19 +969,23 @@ walletRouter.post(
         return { withdrawal, wallet, duplicate: false };
       });
 
-      await recordAuditLog({
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email || req.authUser!.phone || req.authUser!.username,
-        action: 'withdrawal.requested',
-        entityType: 'withdrawal_request',
-        entityId: result.withdrawal?.orderRef || 'unknown',
-        details: { amount: parsed.data.amount, bankName: bank.bankName },
-        ipAddress: req.ip,
-      });
+      if (!result.duplicate) {
+        await recordAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email || req.authUser!.phone || req.authUser!.username,
+          action: 'withdrawal.requested',
+          entityType: 'withdrawal_request',
+          entityId: result.withdrawal?.orderRef || 'unknown',
+          details: { amount: parsed.data.amount, feeAmount, netPayout, bankName: bank.bankName },
+          ipAddress: req.ip,
+        });
+      }
 
       return res.status(result.duplicate ? 200 : 201).json({
         message: 'Withdrawal request submitted for security and finance review.',
         withdrawal: result.withdrawal,
+        feeAmount,
+        netPayout,
         wallet: result.wallet,
       });
     } catch (error: any) {

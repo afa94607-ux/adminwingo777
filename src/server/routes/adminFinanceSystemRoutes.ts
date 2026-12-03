@@ -442,13 +442,17 @@ adminFinanceSystemRouter.post(
 
         if (parsed.data.action === 'complete') {
           if (!['pending', 'approved'].includes(wd.status)) throw new Error('INVALID_STATE');
+          const confirmedRef = parsed.data.payoutReference?.trim() || '';
+          if (confirmedRef.length < 4) {
+            throw new Error('PAYOUT_REF_REQUIRED');
+          }
           const [updated] = await tx
             .update(withdrawalRequests)
             .set({
               status: 'completed',
               reviewedByUserId: req.authUser!.id,
-              payoutReference: parsed.data.payoutReference || `PAYOUT-${Date.now()}`,
-              reviewNote: parsed.data.note || 'Payout confirmed',
+              payoutReference: confirmedRef,
+              reviewNote: parsed.data.note || 'External payout confirmed',
               completedAt: new Date(),
             })
             .where(eq(withdrawalRequests.id, wd.id))
@@ -496,6 +500,8 @@ adminFinanceSystemRouter.post(
       if (error?.message === 'NOT_FOUND') return res.status(404).json({ error: 'Withdrawal not found.' });
       if (error?.message === 'INVALID_STATE')
         return res.status(400).json({ error: 'Withdrawal is not in a valid state for this action.' });
+      if (error?.message === 'PAYOUT_REF_REQUIRED')
+        return res.status(400).json({ error: 'A verified external payout reference (min 4 characters) is required to mark as completed.' });
       console.error('Withdrawal review error:', error);
       return res.status(500).json({ error: 'Withdrawal review failed.' });
     }
