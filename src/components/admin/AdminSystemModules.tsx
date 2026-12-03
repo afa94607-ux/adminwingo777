@@ -12,6 +12,7 @@ import {
 import { apiFetch, formatCurrency } from '../../lib/api';
 import { at, type AdminLang } from './adminI18n';
 import { AdminDepositChannelsPanel } from './AdminDepositChannelsPanel';
+import { AdminVerificationProvidersPanel } from './AdminVerificationProvidersPanel';
 
 // =========================================================================
 // MODULE 18: CUSTOMER SERVICE (SUPPORT TICKETS)
@@ -628,52 +629,12 @@ export function AdminPlatformSettingsModule({
         <h3 className="text-sm font-display font-bold text-slate-900">
           {at(adminLang, 'provider_status')}
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between">
-            <div>
-              <div className="font-bold text-slate-900">{at(adminLang, 'email_provider')}</div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                {providers.emailConfigured ? 'SMTP configured via environment' : 'Set SMTP_HOST & SMTP_USER in .env'}
-              </div>
-            </div>
-            <span
-              className={`px-2.5 py-1 rounded-full font-bold inline-flex items-center gap-1 ${
-                providers.emailConfigured
-                  ? 'bg-emerald-100 text-emerald-700'
-                  : 'bg-amber-100 text-amber-800'
-              }`}
-            >
-              {providers.emailConfigured ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5" />
-              )}
-              {providers.emailConfigured ? at(adminLang, 'configured') : at(adminLang, 'not_configured')}
-            </span>
-          </div>
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between">
-            <div>
-              <div className="font-bold text-slate-900">{at(adminLang, 'sms_provider')}</div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                {providers.smsConfigured ? 'SMS gateway configured via environment' : 'Set SMS_PROVIDER_URL & SMS_PROVIDER_API_KEY in .env'}
-              </div>
-            </div>
-            <span
-              className={`px-2.5 py-1 rounded-full font-bold inline-flex items-center gap-1 ${
-                providers.smsConfigured
-                  ? 'bg-emerald-100 text-emerald-700'
-                  : 'bg-amber-100 text-amber-800'
-              }`}
-            >
-              {providers.smsConfigured ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5" />
-              )}
-              {providers.smsConfigured ? at(adminLang, 'configured') : at(adminLang, 'not_configured')}
-            </span>
-          </div>
-        </div>
+        <AdminVerificationProvidersPanel
+          adminLang={adminLang}
+          providers={providers}
+          onProvidersUpdated={load}
+          onNotify={onNotify}
+        />
         <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <div className="font-bold text-slate-900">Registration Approval Policy</div>

@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
-import { eq, or, and, ne, desc, sql } from 'drizzle-orm';
+import { eq, or, and, ne, desc, sql, isNull, gt, isNotNull } from 'drizzle-orm';
+import { parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js';
 import { db } from '../../db/index.ts';
-import { users, sessions, platformSettings } from '../../db/schema.ts';
+import { users, sessions, platformSettings, otpVerifications } from '../../db/schema.ts';
 import {
   createRateLimiter,
   generateInviteCode,
@@ -20,16 +21,28 @@ import {
   sanitizeUserProfile,
   type AuthenticatedRequest,
 } from '../auth.ts';
+import {
+  checkTwilioSmsOtp,
+  getVerificationProviderSummary,
+  inferCountryIsoFromCode,
+  normalizeE164Phone,
+  sendEmailOtp,
+  sendSmsOtp,
+} from '../verificationProviders.ts';
 
 export const authRouter = Router();
 
 const authLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 40, label: 'auth' });
+const otpLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, label: 'otp' });
 const recoveryLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 10, label: 'recovery' });
 
-export function getVerificationProviderStatus() {
-  const emailConfigured = Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim());
-  const smsConfigured = Boolean(process.env.SMS_PROVIDER_URL?.trim() && process.env.SMS_PROVIDER_API_KEY?.trim());
-  return { emailConfigured, smsConfigured };
+export async function getVerificationProviderStatus() {
+  const summary = await getVerificationProviderSummary();
+  return {
+    emailConfigured: summary.emailConfigured,
+    smsConfigured: summary.smsConfigured,
+    summary,
+  };
 }
 
 export type RegistrationApprovalMode = 'manual_admin_approval' | 'verified_sms_registration';
@@ -54,7 +67,8 @@ export async function getRegistrationPolicy(): Promise<{ mode: RegistrationAppro
 const registerSchema = z.object({
   method: z.enum(['phone', 'email']),
   countryCode: z.string().min(1).max(6).default('+91'),
-  phone: z.string().trim().min(6).max(20).optional(),
+  phoneCountry: z.string().trim().length(2).optional(),
+  phone: z.string().trim().min(4).max(24).optional(),
   email: z.string().trim().email().max(120).optional(),
   username: z.string().trim().min(3).max(32).regex(/^[A-Za-z0-9_.-]+$/).optional(),
   displayName: z.string().trim().min(2).max(50).optional(),
@@ -64,11 +78,30 @@ const registerSchema = z.object({
   acceptedTerms: z.literal(true, { message: 'You must accept the Privacy Policy and Terms.' }),
   ageConfirmed: z.literal(true, { message: 'You must confirm you meet legal age requirements.' }),
   jurisdictionCode: z.string().trim().min(2).max(12).default('IN'),
+  verificationToken: z.string().trim().min(16).max(256).optional(),
+});
+
+const sendOtpSchema = z.object({
+  method: z.enum(['email', 'sms']),
+  email: z.string().trim().email().max(120).optional(),
+  countryCode: z.string().min(1).max(6).optional().default('+855'),
+  phoneCountry: z.string().trim().length(2).optional(),
+  phone: z.string().trim().min(4).max(24).optional(),
+});
+
+const verifyOtpSchema = z.object({
+  method: z.enum(['email', 'sms']),
+  email: z.string().trim().email().max(120).optional(),
+  countryCode: z.string().min(1).max(6).optional().default('+855'),
+  phoneCountry: z.string().trim().length(2).optional(),
+  phone: z.string().trim().min(4).max(24).optional(),
+  code: z.string().trim().regex(/^\d{6}$/, 'Verification code must be 6 digits.'),
 });
 
 const loginSchema = z.object({
   method: z.enum(['phone', 'email']),
   countryCode: z.string().min(1).max(6).default('+91'),
+  phoneCountry: z.string().trim().length(2).optional(),
   phone: z.string().trim().optional(),
   email: z.string().trim().email().optional(),
   password: z.string().min(1),
@@ -125,8 +158,228 @@ async function createSessionForUser(userId: number, req: any, rememberMe = false
   return { token, tokenHash, expiresAt: expiresAt.toISOString() };
 }
 
-authRouter.get('/providers-status', (_req, res) => {
-  return res.json(getVerificationProviderStatus());
+authRouter.get('/providers-status', async (_req, res) => {
+  const status = await getVerificationProviderStatus();
+  return res.json({
+    emailConfigured: status.emailConfigured,
+    smsConfigured: status.smsConfigured,
+  });
+});
+
+authRouter.post('/send-otp', otpLimiter, async (req, res) => {
+  const parsed = sendOtpSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid verification request.' });
+  }
+
+  const data = parsed.data;
+  const providers = await getVerificationProviderStatus();
+  const ipAddress =
+    (typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0].trim()
+      : req.ip) || 'unknown';
+
+  try {
+    if (data.method === 'email') {
+      const normalizedEmail = data.email?.toLowerCase().trim();
+      if (!normalizedEmail) {
+        return res.status(400).json({ error: 'A valid email address is required.' });
+      }
+      if (!providers.emailConfigured) {
+        return res.status(503).json({ error: 'Email verification provider is not configured.' });
+      }
+
+      const [existingUser] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, normalizedEmail))
+        .limit(1);
+      if (existingUser) {
+        return res.status(409).json({ error: 'An account with this email already exists.' });
+      }
+
+      const cooldownCutoff = new Date(Date.now() - 60 * 1000);
+      const [recentOtp] = await db
+        .select({ id: otpVerifications.id })
+        .from(otpVerifications)
+        .where(
+          and(
+            eq(otpVerifications.channel, 'email'),
+            eq(otpVerifications.destination, normalizedEmail),
+            eq(otpVerifications.purpose, 'register'),
+            gt(otpVerifications.createdAt, cooldownCutoff)
+          )
+        )
+        .orderBy(desc(otpVerifications.createdAt))
+        .limit(1);
+      if (recentOtp) {
+        return res.status(429).json({ error: 'Please wait 60 seconds before requesting another verification code.' });
+      }
+
+      const code = generateVerificationCode();
+      const sendResult = await sendEmailOtp(normalizedEmail, code);
+
+      await db.insert(otpVerifications).values({
+        channel: 'email',
+        destination: normalizedEmail,
+        purpose: 'register',
+        codeHash: hashToken(code),
+        provider: sendResult.provider,
+        providerRef: sendResult.messageId || null,
+        ipAddress,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+      });
+
+      return res.json({
+        ok: true,
+        channel: 'email',
+        expiresInSeconds: 300,
+      });
+    }
+
+    // SMS verification path — kept unavailable until an authorized SMS provider is configured
+    if (!providers.smsConfigured) {
+      return res.status(503).json({ error: 'SMS verification provider is not configured.' });
+    }
+
+    const e164 = normalizeE164Phone(data.countryCode, data.phone || '', data.phoneCountry);
+    if (!e164) {
+      return res.status(400).json({ error: 'Please enter a valid international phone number.' });
+    }
+    const isoCode = inferCountryIsoFromCode(e164, data.phoneCountry);
+    if (isoCode && BLOCKED_JURISDICTIONS.has(isoCode)) {
+      return res.status(403).json({ error: 'SMS verification is not permitted for the selected country.' });
+    }
+
+    const [existingPhone] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phone, e164))
+      .limit(1);
+    if (existingPhone) {
+      return res.status(409).json({ error: 'An account with this phone number already exists.' });
+    }
+
+    const cooldownCutoff = new Date(Date.now() - 60 * 1000);
+    const [recentSms] = await db
+      .select({ id: otpVerifications.id })
+      .from(otpVerifications)
+      .where(
+        and(
+          eq(otpVerifications.channel, 'sms'),
+          eq(otpVerifications.destination, e164),
+          eq(otpVerifications.purpose, 'register'),
+          gt(otpVerifications.createdAt, cooldownCutoff)
+        )
+      )
+      .orderBy(desc(otpVerifications.createdAt))
+      .limit(1);
+    if (recentSms) {
+      return res.status(429).json({ error: 'Please wait 60 seconds before requesting another verification code.' });
+    }
+
+    const code = generateVerificationCode();
+    const smsResult = await sendSmsOtp(e164, code);
+
+    await db.insert(otpVerifications).values({
+      channel: 'sms',
+      destination: e164,
+      purpose: 'register',
+      codeHash: smsResult.providerManagedCode ? null : hashToken(code),
+      provider: smsResult.provider,
+      providerRef: smsResult.providerRef || null,
+      ipAddress,
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+    });
+
+    return res.json({
+      ok: true,
+      channel: 'sms',
+      expiresInSeconds: 300,
+    });
+  } catch (err: any) {
+    console.error('Send OTP error:', err?.message || 'OTP delivery failed');
+    return res.status(502).json({
+      error: err?.message || 'Unable to send verification code right now.',
+    });
+  }
+});
+
+authRouter.post('/verify-otp', authLimiter, async (req, res) => {
+  const parsed = verifyOtpSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid verification code.' });
+  }
+
+  const data = parsed.data;
+  const channel = data.method === 'email' ? 'email' : 'sms';
+  let destination: string | null = null;
+
+  if (channel === 'email') {
+    destination = data.email?.toLowerCase().trim() || null;
+  } else {
+    destination = normalizeE164Phone(data.countryCode, data.phone || '', data.phoneCountry);
+  }
+
+  if (!destination) {
+    return res.status(400).json({ error: 'Valid email or phone number is required.' });
+  }
+
+  try {
+    const [record] = await db
+      .select()
+      .from(otpVerifications)
+      .where(
+        and(
+          eq(otpVerifications.channel, channel),
+          eq(otpVerifications.destination, destination),
+          eq(otpVerifications.purpose, 'register'),
+          isNull(otpVerifications.usedAt),
+          gt(otpVerifications.expiresAt, new Date())
+        )
+      )
+      .orderBy(desc(otpVerifications.createdAt))
+      .limit(1);
+
+    if (!record) {
+      return res.status(400).json({ error: 'Verification code expired or not found. Please request a new code.' });
+    }
+    if (record.attempts >= 5) {
+      return res.status(429).json({ error: 'Too many invalid attempts. Please request a new verification code.' });
+    }
+
+    let valid = false;
+    if (channel === 'sms' && record.provider === 'twilio_verify') {
+      valid = await checkTwilioSmsOtp(destination, data.code);
+    } else {
+      valid = Boolean(record.codeHash && record.codeHash === hashToken(data.code));
+    }
+
+    if (!valid) {
+      await db
+        .update(otpVerifications)
+        .set({ attempts: record.attempts + 1 })
+        .where(eq(otpVerifications.id, record.id));
+      return res.status(400).json({ error: 'Invalid verification code.' });
+    }
+
+    const verificationToken = generateSessionToken();
+    await db
+      .update(otpVerifications)
+      .set({
+        verifiedAt: new Date(),
+        verificationTokenHash: hashToken(verificationToken),
+      })
+      .where(eq(otpVerifications.id, record.id));
+
+    return res.json({
+      verified: true,
+      verificationToken,
+    });
+  } catch (error) {
+    console.error('Verify OTP error:', error);
+    return res.status(500).json({ error: 'Unable to verify code right now.' });
+  }
 });
 
 authRouter.post('/register', authLimiter, async (req, res) => {
@@ -147,13 +400,41 @@ authRouter.post('/register', authLimiter, async (req, res) => {
   }
 
   const normalizedEmail = data.method === 'email' ? data.email?.toLowerCase().trim() : undefined;
-  const normalizedPhone = data.method === 'phone' ? data.phone?.replace(/[^\d]/g, '') : undefined;
+  let normalizedCountryCode = data.countryCode.trim().startsWith('+')
+    ? data.countryCode.trim()
+    : `+${data.countryCode.trim()}`;
+  let e164Phone: string | undefined;
+  let normalizedPhoneDigits: string | undefined;
+
+  if (data.method === 'phone') {
+    const rawPhone = (data.phone || '').trim();
+    const countryHint =
+      data.phoneCountry && /^[A-Za-z]{2}$/.test(data.phoneCountry)
+        ? (data.phoneCountry.toUpperCase() as CountryCode)
+        : undefined;
+    const parsedPhone = rawPhone.startsWith('+')
+      ? parsePhoneNumberFromString(rawPhone)
+      : countryHint
+      ? parsePhoneNumberFromString(rawPhone, countryHint)
+      : parsePhoneNumberFromString(`${normalizedCountryCode}${rawPhone.replace(/[^\d]/g, '')}`);
+
+    if (!parsedPhone || !parsedPhone.isValid()) {
+      return res.status(400).json({ error: 'Please enter a valid international phone number.' });
+    }
+    if (parsedPhone.country && BLOCKED_JURISDICTIONS.has(parsedPhone.country)) {
+      return res.status(403).json({ error: 'Registration is not permitted for the selected phone country.' });
+    }
+    e164Phone = parsedPhone.format('E.164');
+    normalizedCountryCode = `+${parsedPhone.countryCallingCode}`;
+    normalizedPhoneDigits = parsedPhone.nationalNumber;
+  }
+
   const normalizedUsername = data.username?.trim() || undefined;
 
   if (data.method === 'email' && !normalizedEmail) {
     return res.status(400).json({ error: 'A valid email address is required.' });
   }
-  if (data.method === 'phone' && (!normalizedPhone || normalizedPhone.length < 6)) {
+  if (data.method === 'phone' && !e164Phone) {
     return res.status(400).json({ error: 'A valid phone number is required.' });
   }
   if (normalizedUsername && normalizedUsername.toLowerCase() === 'afa') {
@@ -164,7 +445,7 @@ authRouter.post('/register', authLimiter, async (req, res) => {
     // Prevent duplicate accounts
     const dupConditions = [];
     if (normalizedEmail) dupConditions.push(eq(users.email, normalizedEmail));
-    if (normalizedPhone) dupConditions.push(eq(users.phone, `${data.countryCode}${normalizedPhone}`));
+    if (e164Phone) dupConditions.push(eq(users.phone, e164Phone));
     if (normalizedUsername) {
       dupConditions.push(sql`LOWER(${users.username}) = LOWER(${normalizedUsername})`);
     }
@@ -193,39 +474,93 @@ authRouter.post('/register', authLimiter, async (req, res) => {
       referredById = referrer.id;
     }
 
-    const fullPhone = normalizedPhone ? `${data.countryCode}${normalizedPhone}` : null;
-    const providers = getVerificationProviderStatus();
+    const fullPhone = e164Phone ?? null;
+    const providers = await getVerificationProviderStatus();
     const providerConfigured = data.method === 'email' ? providers.emailConfigured : providers.smsConfigured;
     const policy = await getRegistrationPolicy();
-    const useSmsOrEmailVerification =
-      policy.mode === 'verified_sms_registration' && providerConfigured;
+    const otpChannel = data.method === 'email' ? 'email' : 'sms';
+    const otpDestination = normalizedEmail || fullPhone;
 
-    const verificationCode = useSmsOrEmailVerification ? generateVerificationCode() : null;
+    let verifiedOtpId: number | null = null;
+    if (providerConfigured) {
+      if (!data.verificationToken) {
+        return res.status(400).json({
+          error:
+            data.method === 'email'
+              ? 'Please verify the 6-digit code sent to your email before registering.'
+              : 'Please verify the 6-digit SMS code before registering.',
+        });
+      }
+      if (!otpDestination) {
+        return res.status(400).json({ error: 'Valid email or phone destination is required.' });
+      }
+      const [otpRecord] = await db
+        .select({ id: otpVerifications.id })
+        .from(otpVerifications)
+        .where(
+          and(
+            eq(otpVerifications.channel, otpChannel),
+            eq(otpVerifications.destination, otpDestination),
+            eq(otpVerifications.purpose, 'register'),
+            eq(otpVerifications.verificationTokenHash, hashToken(data.verificationToken)),
+            isNotNull(otpVerifications.verifiedAt),
+            isNull(otpVerifications.usedAt),
+            gt(otpVerifications.expiresAt, new Date())
+          )
+        )
+        .orderBy(desc(otpVerifications.createdAt))
+        .limit(1);
+
+      if (!otpRecord) {
+        return res.status(400).json({
+          error: 'Verification session expired or invalid. Please request and verify a new 6-digit code.',
+        });
+      }
+      verifiedOtpId = otpRecord.id;
+    }
+
+    const otpVerified = verifiedOtpId !== null;
+    const requiresManualApproval = policy.mode === 'manual_admin_approval';
+    const nextStatus = requiresManualApproval
+      ? 'pending_approval'
+      : otpVerified
+      ? 'active'
+      : 'pending_verification';
+
     const displayName =
       data.displayName ||
       normalizedUsername ||
-      (normalizedEmail ? normalizedEmail.split('@')[0] : `Player${normalizedPhone?.slice(-4)}`);
+      (normalizedEmail ? normalizedEmail.split('@')[0] : `Player${normalizedPhoneDigits?.slice(-4)}`);
 
     const [created] = await db
       .insert(users)
       .values({
         uid: `local_${crypto.randomUUID()}`,
         username: normalizedUsername ?? null,
-        countryCode: data.countryCode,
+        countryCode: normalizedCountryCode,
         phone: fullPhone,
         email: normalizedEmail ?? null,
         displayName,
         passwordHash: hashPassword(data.password),
         role: 'player',
-        status: useSmsOrEmailVerification ? 'pending_verification' : 'pending_approval',
-        isVerified: false,
-        verificationCode: verificationCode ? hashToken(verificationCode) : null,
+        status: nextStatus,
+        isVerified: otpVerified,
+        verificationCode: null,
+        verificationChannel: otpVerified ? otpChannel : null,
+        verifiedAt: otpVerified ? new Date() : null,
         ageConfirmed: true,
         jurisdictionCode: data.jurisdictionCode.toUpperCase(),
         inviteCode: generateInviteCode(),
         referredById,
       })
       .returning();
+
+    if (verifiedOtpId !== null) {
+      await db
+        .update(otpVerifications)
+        .set({ usedAt: new Date() })
+        .where(eq(otpVerifications.id, verifiedOtpId));
+    }
 
     await ensureWallet(created.id);
 
@@ -239,21 +574,25 @@ authRouter.post('/register', authLimiter, async (req, res) => {
         method: data.method,
         referredById,
         jurisdiction: created.jurisdictionCode,
-        approvalMode: useSmsOrEmailVerification ? 'verified_sms_registration' : 'manual_admin_approval',
+        otpVerified,
+        approvalMode: policy.mode,
       },
       ipAddress: req.ip,
     });
 
-    if (useSmsOrEmailVerification) {
+    if (created.status === 'active') {
+      const wallet = await ensureWallet(created.id);
+      const session = await createSessionForUser(created.id, req, false);
       return res.status(201).json({
-        message:
-          'Account created. Please complete verification with the 6-digit code sent by the configured verification provider.',
-        requiresVerification: true,
+        message: 'Account verified and activated.',
+        requiresVerification: false,
         requiresApproval: false,
-        approvalMode: 'verified_sms_registration',
-        verificationProviderConfigured: true,
-        identifier: normalizedEmail || fullPhone,
+        approvalMode: policy.mode,
+        verificationProviderConfigured: providerConfigured,
+        token: session.token,
+        expiresAt: session.expiresAt,
         user: sanitizeUserProfile(created),
+        wallet,
       });
     }
 
@@ -261,7 +600,7 @@ authRouter.post('/register', authLimiter, async (req, res) => {
       message: 'Registration Successful! Your account is waiting for administrator approval.',
       requiresVerification: false,
       requiresApproval: true,
-      approvalMode: 'manual_admin_approval',
+      approvalMode: policy.mode,
       verificationProviderConfigured: providerConfigured,
       identifier: normalizedEmail || fullPhone,
       user: sanitizeUserProfile(created),
@@ -341,10 +680,30 @@ authRouter.post('/login', authLimiter, async (req, res) => {
   }
 
   const data = parsed.data;
+  const legacyPhoneLookup =
+    data.method === 'phone'
+      ? `${data.countryCode}${(data.phone || '').replace(/[^\d]/g, '')}`
+      : undefined;
+  let e164Lookup: string | undefined;
+  if (data.method === 'phone' && data.phone) {
+    const countryHint =
+      data.phoneCountry && /^[A-Za-z]{2}$/.test(data.phoneCountry)
+        ? (data.phoneCountry.toUpperCase() as CountryCode)
+        : undefined;
+    const parsedPhone = data.phone.trim().startsWith('+')
+      ? parsePhoneNumberFromString(data.phone.trim())
+      : countryHint
+      ? parsePhoneNumberFromString(data.phone.trim(), countryHint)
+      : parsePhoneNumberFromString(`${data.countryCode}${(data.phone || '').replace(/[^\d]/g, '')}`);
+    if (parsedPhone?.isValid()) {
+      e164Lookup = parsedPhone.format('E.164');
+    }
+  }
+
   const lookup =
     data.method === 'email'
       ? data.email?.toLowerCase().trim()
-      : `${data.countryCode}${(data.phone || '').replace(/[^\d]/g, '')}`;
+      : e164Lookup || legacyPhoneLookup;
 
   if (!lookup) {
     return res.status(400).json({ error: 'Phone number or email is required.' });
@@ -354,7 +713,13 @@ authRouter.post('/login', authLimiter, async (req, res) => {
     const [user] = await db
       .select()
       .from(users)
-      .where(data.method === 'email' ? eq(users.email, lookup) : eq(users.phone, lookup))
+      .where(
+        data.method === 'email'
+          ? eq(users.email, lookup)
+          : e164Lookup && legacyPhoneLookup && e164Lookup !== legacyPhoneLookup
+          ? or(eq(users.phone, e164Lookup), eq(users.phone, legacyPhoneLookup))
+          : eq(users.phone, lookup)
+      )
       .limit(1);
 
     if (!user || !verifyPassword(data.password, user.passwordHash)) {
@@ -376,7 +741,7 @@ authRouter.post('/login', authLimiter, async (req, res) => {
       });
     }
     if (user.status !== 'active' && !user.isVerified) {
-      const providers = getVerificationProviderStatus();
+      const providers = await getVerificationProviderStatus();
       const providerConfigured = data.method === 'email' ? providers.emailConfigured : providers.smsConfigured;
       const policy = await getRegistrationPolicy();
       if (policy.mode === 'manual_admin_approval' || !providerConfigured) {
@@ -485,7 +850,7 @@ authRouter.post('/forgot-password', recoveryLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Provide your registered phone number or email.' });
   }
 
-  const providers = getVerificationProviderStatus();
+  const providers = await getVerificationProviderStatus();
   const cleanId = parsed.data.identifier.trim();
   const isEmail = cleanId.includes('@');
   const providerAvailable = isEmail ? providers.emailConfigured : providers.smsConfigured;
@@ -512,6 +877,9 @@ authRouter.post('/forgot-password', recoveryLimiter, async (req, res) => {
         .update(users)
         .set({ verificationCode: hashToken(code) })
         .where(eq(users.id, user.id));
+      if (isEmail && user.email) {
+        await sendEmailOtp(user.email, code);
+      }
     }
 
     return res.json({

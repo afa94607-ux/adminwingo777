@@ -34,7 +34,13 @@ import {
   type PaymentChannelConfig,
   type WithdrawalRailConfig,
 } from './walletRoutes.ts';
-import { getVerificationProviderStatus } from './authRoutes.ts';
+import {
+  getVerificationProviderSummary,
+  saveEmailProviderConfig,
+  saveSmsProviderConfig,
+  testEmailProvider,
+  testSmsProvider,
+} from '../verificationProviders.ts';
 import { requireAdmin, type AuthenticatedRequest } from '../auth.ts';
 import { verifyPassword } from '../crypto.ts';
 import {
@@ -1349,7 +1355,7 @@ adminFinanceSystemRouter.get(
   requireAdmin(['super_admin', 'admin', 'finance']),
   async (_req, res) => {
     try {
-      const [channels, withdrawalRail, maintenance, announcement, registrationPolicy] = await Promise.all([
+      const [channels, withdrawalRail, maintenance, announcement, registrationPolicy, providers] = await Promise.all([
         getPaymentChannels(),
         getWithdrawalRailConfig(),
         getSettingJson<{ enabled: boolean; message: string }>('maintenance_mode', {
@@ -1363,12 +1369,13 @@ adminFinanceSystemRouter.get(
         getSettingJson<{ mode: 'manual_admin_approval' | 'verified_sms_registration' }>('registration_policy', {
           mode: 'manual_admin_approval',
         }),
+        getVerificationProviderSummary(),
       ]);
 
       return res.json({
         mode: process.env.WINGO_MODE || 'development',
         currency: process.env.WINGO_CURRENCY || 'USD',
-        providers: getVerificationProviderStatus(),
+        providers,
         announcement,
         maintenance,
         paymentChannels: channels,
@@ -1460,7 +1467,7 @@ adminFinanceSystemRouter.patch(
 
       if (parsed.data.registrationPolicy !== undefined) {
         if (parsed.data.registrationPolicy.mode === 'verified_sms_registration') {
-          const providers = getVerificationProviderStatus();
+          const providers = await getVerificationProviderSummary();
           if (!providers.smsConfigured) {
             return res.status(400).json({
               error: 'Cannot enable Verified SMS Registration because no SMS provider is configured.',
@@ -1489,6 +1496,105 @@ adminFinanceSystemRouter.patch(
     } catch (error) {
       console.error('Admin settings update error:', error);
       return res.status(500).json({ error: 'Unable to update platform settings.' });
+    }
+  }
+);
+
+adminFinanceSystemRouter.put(
+  '/system/verification/email',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      provider: z.enum(['brevo_smtp', 'gmail_smtp', 'custom_smtp']),
+      host: z.string().trim().min(3).max(120),
+      port: z.number().int().min(1).max(65535),
+      username: z.string().trim().min(1).max(160),
+      password: z.string().max(300).optional(),
+      fromEmail: z.string().trim().email().max(160),
+      senderName: z.string().trim().min(1).max(80).default('WinGo777'),
+      enabled: z.boolean(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Email SMTP configuration.' });
+    }
+    try {
+      const providers = await saveEmailProviderConfig(parsed.data, req.authUser!.id);
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.username || req.authUser!.email,
+        action: 'admin.email_provider_updated',
+        entityType: 'platform_settings',
+        entityId: 'email_provider_config',
+        details: { provider: parsed.data.provider, host: parsed.data.host, enabled: parsed.data.enabled },
+        ipAddress: req.ip,
+      });
+      return res.json({ providers });
+    } catch (error: any) {
+      return res.status(500).json({ error: error?.message || 'Unable to save Email SMTP configuration.' });
+    }
+  }
+);
+
+adminFinanceSystemRouter.post(
+  '/system/verification/email/test',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const testTo = typeof req.body?.testTo === 'string' ? req.body.testTo.trim() : undefined;
+    try {
+      const result = await testEmailProvider(testTo, req.authUser!.id);
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(400).json({ error: error?.message || 'Email SMTP test failed.' });
+    }
+  }
+);
+
+adminFinanceSystemRouter.put(
+  '/system/verification/sms',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      provider: z.enum(['twilio_verify', 'custom_http']),
+      accountSid: z.string().trim().max(120).optional(),
+      apiCredential: z.string().max(300).optional(),
+      serviceSid: z.string().trim().max(120).optional(),
+      customUrl: z.string().trim().max(300).optional(),
+      supportedCountries: z.array(z.string().trim().min(2).max(4)).default(['KH', 'IN', 'SG', 'US', 'GB']),
+      enabled: z.boolean(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid SMS Gateway configuration.' });
+    }
+    try {
+      const providers = await saveSmsProviderConfig(parsed.data, req.authUser!.id);
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.username || req.authUser!.email,
+        action: 'admin.sms_provider_updated',
+        entityType: 'platform_settings',
+        entityId: 'sms_provider_config',
+        details: { provider: parsed.data.provider, enabled: parsed.data.enabled },
+        ipAddress: req.ip,
+      });
+      return res.json({ providers });
+    } catch (error: any) {
+      return res.status(500).json({ error: error?.message || 'Unable to save SMS Gateway configuration.' });
+    }
+  }
+);
+
+adminFinanceSystemRouter.post(
+  '/system/verification/sms/test',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const testPhone = typeof req.body?.testPhone === 'string' ? req.body.testPhone.trim() : undefined;
+    try {
+      const result = await testSmsProvider(testPhone, req.authUser!.id);
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(400).json({ error: error?.message || 'SMS Gateway test failed.' });
     }
   }
 );

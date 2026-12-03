@@ -23,6 +23,8 @@ export const users = pgTable('users', {
   role: text('role').notNull().default('player'), // player | agent | support | finance | admin | super_admin
   status: text('status').notNull().default('active'), // active | pending_approval | pending_verification | rejected | suspended
   isVerified: boolean('is_verified').notNull().default(false),
+  verificationChannel: text('verification_channel'), // email | sms
+  verifiedAt: timestamp('verified_at'),
   verificationCode: text('verification_code'),
   approvedByUserId: integer('approved_by_user_id'),
   approvedAt: timestamp('approved_at'),
@@ -310,6 +312,23 @@ export const uploadedFiles = pgTable('uploaded_files', {
   byteSize: integer('byte_size').notNull(),
   dataBase64: text('data_base64').notNull(),
   createdByUserId: integer('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const otpVerifications = pgTable('otp_verifications', {
+  id: serial('id').primaryKey(),
+  channel: text('channel').notNull(), // email | sms
+  destination: text('destination').notNull(),
+  purpose: text('purpose').notNull().default('register'),
+  codeHash: text('code_hash'),
+  provider: text('provider').notNull(),
+  providerRef: text('provider_ref'),
+  attempts: integer('attempts').notNull().default(0),
+  verifiedAt: timestamp('verified_at'),
+  verificationTokenHash: text('verification_token_hash'),
+  usedAt: timestamp('used_at'),
+  ipAddress: text('ip_address'),
+  expiresAt: timestamp('expires_at').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
