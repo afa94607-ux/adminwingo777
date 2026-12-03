@@ -608,6 +608,9 @@ export function AdminPlatformSettingsModule({
             ...rail,
             minAmount: Number(rail.minAmount),
             maxAmount: Number(rail.maxAmount),
+            feePercent: Number(rail.feePercent || 0),
+            flatFee: Number(rail.flatFee || 0),
+            supportedCountries: Array.isArray(rail.supportedCountries) ? rail.supportedCountries : undefined,
           },
         }),
       });
@@ -689,6 +692,44 @@ export function AdminPlatformSettingsModule({
               onChange={(e) => setRail({ ...rail, maxAmount: Number(e.target.value) })}
               placeholder="Max Amount"
               className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200 font-mono-num"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="number"
+              step="0.01"
+              value={rail.feePercent ?? 0}
+              onChange={(e) => setRail({ ...rail, feePercent: Number(e.target.value) })}
+              placeholder="Fee %"
+              className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200 font-mono-num"
+            />
+            <input
+              type="number"
+              step="0.01"
+              value={rail.flatFee ?? 0}
+              onChange={(e) => setRail({ ...rail, flatFee: Number(e.target.value) })}
+              placeholder="Flat Fee"
+              className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200 font-mono-num"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Supported Payout Countries (ISO codes, comma-separated)
+            </label>
+            <input
+              type="text"
+              value={Array.isArray(rail.supportedCountries) ? rail.supportedCountries.join(', ') : ''}
+              onChange={(e) =>
+                setRail({
+                  ...rail,
+                  supportedCountries: e.target.value
+                    .split(',')
+                    .map((s) => s.trim().toUpperCase())
+                    .filter((s) => /^[A-Z]{2}$/.test(s)),
+                })
+              }
+              placeholder="e.g. KH, TH, SG, GB (leave empty until configured)"
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200 font-mono-num uppercase"
             />
           </div>
           <div className="flex items-center gap-4">

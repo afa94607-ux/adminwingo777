@@ -23,6 +23,7 @@
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
     "express": "^4.21.2",
+    "ibantools": "^4.5.4",
     "libphonenumber-js": "^1.13.17",
     "lucide-react": "^0.546.0",
     "nodemailer": "^10.6.3",

@@ -1415,7 +1415,24 @@ adminFinanceSystemRouter.patch(
           enabled: z.boolean(),
           minAmount: z.number().positive(),
           maxAmount: z.number().positive(),
+          feePercent: z.number().min(0).max(50).optional(),
+          flatFee: z.number().min(0).optional(),
           providerLabel: z.string().trim().min(2).max(80),
+          supportedCountries: z.array(z.string().trim().min(2).max(6)).optional(),
+          countryConfigs: z
+            .record(
+              z.string(),
+              z.object({
+                enabled: z.boolean(),
+                currency: z.string().trim().min(2).max(6),
+                minAmount: z.number().positive(),
+                maxAmount: z.number().positive(),
+                feePercent: z.number().min(0).max(50),
+                flatFee: z.number().min(0),
+                exchangeRateNote: z.string().trim().max(120).optional(),
+              })
+            )
+            .optional(),
         })
         .optional(),
       registrationPolicy: z
@@ -1466,7 +1483,11 @@ adminFinanceSystemRouter.patch(
           enabled: parsed.data.withdrawalRail.enabled && parsed.data.withdrawalRail.configured,
           minAmount: parsed.data.withdrawalRail.minAmount,
           maxAmount: parsed.data.withdrawalRail.maxAmount,
+          feePercent: parsed.data.withdrawalRail.feePercent ?? 0,
+          flatFee: parsed.data.withdrawalRail.flatFee ?? 0,
           providerLabel: parsed.data.withdrawalRail.providerLabel,
+          supportedCountries: parsed.data.withdrawalRail.supportedCountries?.map((c) => c.toUpperCase()),
+          countryConfigs: parsed.data.withdrawalRail.countryConfigs,
         };
         await upsertSettingJson('withdrawal_rail', rail, req.authUser!.id);
       }

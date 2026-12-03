@@ -34,6 +34,7 @@ import {
   listDepositChannels,
   saveDepositProofFromBase64,
 } from '../depositChannels.ts';
+import { validateInternationalBankPayload, BLOCKED_BANK_COUNTRIES } from '../bankValidation.ts';
 
 export const walletRouter = Router();
 
@@ -54,6 +55,16 @@ export interface PaymentChannelConfig {
   instructions: string[];
 }
 
+export interface CountryPayoutRule {
+  enabled: boolean;
+  currency: string;
+  minAmount: number;
+  maxAmount: number;
+  feePercent: number;
+  flatFee: number;
+  exchangeRateNote?: string;
+}
+
 export interface WithdrawalRailConfig {
   configured: boolean;
   enabled: boolean;
@@ -63,6 +74,7 @@ export interface WithdrawalRailConfig {
   flatFee?: number;
   providerLabel: string;
   supportedCountries?: string[];
+  countryConfigs?: Record<string, CountryPayoutRule>;
 }
 
 // All payment channels default to NOT CONFIGURED and DISABLED until an authorized administrator
@@ -196,6 +208,10 @@ export async function getWithdrawalRailConfig(): Promise<WithdrawalRailConfig> {
         flatFee: Number(val.flatFee || 0),
         providerLabel: String(val.providerLabel || (val.configured ? 'Configured Bank Payout' : 'Not configured')),
         supportedCountries: Array.isArray(val.supportedCountries) ? val.supportedCountries.map(String) : undefined,
+        countryConfigs:
+          val.countryConfigs && typeof val.countryConfigs === 'object'
+            ? (val.countryConfigs as Record<string, CountryPayoutRule>)
+            : undefined,
       };
     }
     return DEFAULT_WITHDRAWAL_RAIL;
@@ -518,56 +534,11 @@ walletRouter.get('/deposits', requireAuth, async (req: AuthenticatedRequest, res
   }
 });
 
-const BANK_COUNTRIES = ['IN', 'KH', 'US', 'GB', 'SG', 'GLOBAL'] as const;
-
-function isValidIban(raw: string): boolean {
-  const cleaned = raw.replace(/\s+/g, '').toUpperCase();
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(cleaned)) return false;
-  const rearranged = cleaned.slice(4) + cleaned.slice(0, 4);
-  let remainder = 0;
-  for (const ch of rearranged) {
-    const code = ch.charCodeAt(0);
-    const digits = code >= 65 && code <= 90 ? String(code - 55) : ch;
-    for (const d of digits) {
-      remainder = (remainder * 10 + Number(d)) % 97;
-    }
-  }
-  return remainder === 1;
-}
-
-function validateBankPayload(d: {
-  countryCode: (typeof BANK_COUNTRIES)[number];
-  accountNumber: string;
-  routingCodeValue: string;
-}): string | null {
-  const acctClean = d.accountNumber.replace(/[\s-]+/g, '').toUpperCase();
-  const routeClean = d.routingCodeValue.replace(/[\s-]+/g, '').toUpperCase();
-
-  if (d.countryCode === 'IN') {
-    if (!/^\d{9,18}$/.test(acctClean)) return 'Indian bank account number must be 9 to 18 digits.';
-    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(routeClean)) return 'Invalid IFSC code format (expected e.g. SBIN0001234).';
-  } else if (d.countryCode === 'US') {
-    if (!/^\d{4,17}$/.test(acctClean)) return 'US bank account number must be 4 to 17 digits.';
-    if (!/^\d{9}$/.test(routeClean)) return 'US ABA routing number must be exactly 9 digits.';
-  } else if (d.countryCode === 'GB') {
-    const validAcct = /^\d{8}$/.test(acctClean) || isValidIban(acctClean);
-    if (!validAcct) return 'UK account must be an 8-digit account number or a valid IBAN.';
-    if (!/^\d{6}$/.test(routeClean) && !/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(routeClean)) {
-      return 'UK routing must be a 6-digit Sort Code or 8/11-character SWIFT/BIC.';
-    }
-  } else if (d.countryCode === 'KH' || d.countryCode === 'SG') {
-    if (!/^[A-Z0-9]{6,24}$/.test(acctClean)) return 'Bank account number must be 6 to 24 alphanumeric characters.';
-    if (!/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(routeClean)) {
-      return 'Invalid SWIFT / BIC code (expected 8 or 11 characters).';
-    }
-  } else if (d.countryCode === 'GLOBAL') {
-    if (!isValidIban(acctClean)) return 'International IBAN is invalid (failed MOD-97 check).';
-    if (!/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(routeClean)) {
-      return 'Invalid SWIFT / BIC code (expected 8 or 11 characters).';
-    }
-  }
-  return null;
-}
+const bankCountrySchema = z
+  .string()
+  .trim()
+  .transform((v) => v.toUpperCase())
+  .refine((v) => v === 'GLOBAL' || /^[A-Z]{2}$/.test(v), 'Please select a valid ISO 3166-1 country code.');
 
 // Bank Accounts (Country-specific & AES-256-GCM encrypted at rest)
 walletRouter.get('/bank-accounts', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -603,12 +574,12 @@ walletRouter.post(
   financeLimiter,
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
-      countryCode: z.enum(BANK_COUNTRIES).default('IN'),
+      countryCode: bankCountrySchema,
       bankName: z.string().trim().min(2).max(80),
       recipientName: z.string().trim().min(2).max(80),
       accountNumber: z.string().trim().min(4).max(34),
-      routingCodeLabel: z.string().trim().min(2).max(30).default('IFSC'),
-      routingCodeValue: z.string().trim().min(3).max(34),
+      routingCodeLabel: z.string().trim().min(2).max(40).default('SWIFT / BIC'),
+      routingCodeValue: z.string().trim().min(2).max(34).default('LOCAL'),
       phoneNumber: z.string().trim().min(6).max(24),
       isDefault: z.boolean().optional().default(true),
     });
@@ -619,7 +590,7 @@ walletRouter.post(
     }
 
     const d = parsed.data;
-    const bankErr = validateBankPayload(d);
+    const bankErr = validateInternationalBankPayload(d);
     if (bankErr) {
       return res.status(400).json({ error: bankErr });
     }
@@ -693,12 +664,12 @@ walletRouter.patch(
     }
 
     const schema = z.object({
-      countryCode: z.enum(BANK_COUNTRIES).optional(),
+      countryCode: bankCountrySchema.optional(),
       bankName: z.string().trim().min(2).max(80).optional(),
       recipientName: z.string().trim().min(2).max(80).optional(),
       accountNumber: z.string().trim().min(4).max(34).optional(),
-      routingCodeLabel: z.string().trim().min(2).max(30).optional(),
-      routingCodeValue: z.string().trim().min(3).max(34).optional(),
+      routingCodeLabel: z.string().trim().min(2).max(40).optional(),
+      routingCodeValue: z.string().trim().min(2).max(34).optional(),
       phoneNumber: z.string().trim().min(6).max(24).optional(),
       isDefault: z.boolean().optional(),
     });
@@ -742,10 +713,10 @@ walletRouter.patch(
             error: 'Cannot edit bank account details while a withdrawal is pending or approved.',
           });
         }
-        const nextCountry = (d.countryCode || existing.countryCode) as (typeof BANK_COUNTRIES)[number];
+        const nextCountry = (d.countryCode || existing.countryCode).toUpperCase();
         const nextRouting = d.routingCodeValue ?? existing.routingCodeValue;
         if (d.accountNumber !== undefined) {
-          const bankErr = validateBankPayload({
+          const bankErr = validateInternationalBankPayload({
             countryCode: nextCountry,
             accountNumber: d.accountNumber,
             routingCodeValue: nextRouting,
@@ -904,14 +875,32 @@ walletRouter.post(
       if (!bank) {
         return res.status(404).json({ error: 'Selected bank account not found.' });
       }
-      if (rail.supportedCountries && rail.supportedCountries.length > 0 && !rail.supportedCountries.includes(bank.countryCode)) {
+      const bankCountry = bank.countryCode.toUpperCase();
+      if (BLOCKED_BANK_COUNTRIES.has(bankCountry)) {
+        return res.status(403).json({ error: 'Withdrawals to the selected jurisdiction are prohibited.' });
+      }
+      if (rail.supportedCountries && rail.supportedCountries.length > 0 && !rail.supportedCountries.includes(bankCountry)) {
         return res.status(400).json({
-          error: `Withdrawals to ${bank.countryCode} are not supported by the configured payout rail.`,
+          error: `Withdrawals to ${bankCountry} are not supported by the configured payout rail.`,
+        });
+      }
+      const cRule = rail.countryConfigs?.[bankCountry];
+      if (cRule && !cRule.enabled) {
+        return res.status(400).json({
+          error: `Withdrawals to ${bankCountry} are currently disabled.`,
         });
       }
 
-      const feePercent = Number(rail.feePercent || 0);
-      const flatFee = Number(rail.flatFee || 0);
+      const activeMin = cRule ? Number(cRule.minAmount || rail.minAmount) : rail.minAmount;
+      const activeMax = cRule ? Number(cRule.maxAmount || rail.maxAmount) : rail.maxAmount;
+      if (parsed.data.amount < activeMin || parsed.data.amount > activeMax) {
+        return res.status(400).json({
+          error: `Withdrawal amount for ${bankCountry} must be between ${activeMin} and ${activeMax}.`,
+        });
+      }
+
+      const feePercent = Number(cRule ? cRule.feePercent : rail.feePercent || 0);
+      const flatFee = Number(cRule ? cRule.flatFee : rail.flatFee || 0);
       const feeAmount = Math.max(0, Number(((parsed.data.amount * feePercent) / 100 + flatFee).toFixed(2)));
       const netPayout = Math.max(0, Number((parsed.data.amount - feeAmount).toFixed(2)));
 
