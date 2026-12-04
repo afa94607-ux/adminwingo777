@@ -18,6 +18,7 @@ import {
   getPausedModes,
   getUpcomingRoundsPreview,
   invalidateRulesetCache,
+  preCommitUpcomingRound,
   publishVerifiedRoundResult,
   settleDueRounds,
 } from '../roundManager.ts';
@@ -334,6 +335,46 @@ resultManagementRouter.post(
     } catch (error) {
       console.error('Result pause error:', error);
       return res.status(500).json({ error: 'Unable to update game schedule pause state.' });
+    }
+  }
+);
+
+resultManagementRouter.post(
+  '/upcoming/commit',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      mode: z.enum(['30s', '1m', '3m', '5m']),
+      periodId: z.string().trim().min(8).max(32),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid upcoming round commit payload.' });
+    }
+
+    try {
+      const round = await preCommitUpcomingRound({
+        mode: parsed.data.mode,
+        periodId: parsed.data.periodId,
+        adminUserId: req.authUser!.id,
+        adminEmail: req.authUser!.email || req.authUser!.username || null,
+        ipAddress: getClientIp(req),
+      });
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.username,
+        action: 'admin.upcoming_round_committed',
+        entityType: 'game_round',
+        entityId: round.periodId,
+        details: { mode: round.mode, serverSeedHash: round.serverSeedHash },
+        ipAddress: getClientIp(req) || undefined,
+      });
+
+      return res.json({ round });
+    } catch (error: any) {
+      const status = error?.statusCode || 500;
+      return res.status(status).json({ error: error?.message || 'Unable to pre-commit upcoming round.' });
     }
   }
 );

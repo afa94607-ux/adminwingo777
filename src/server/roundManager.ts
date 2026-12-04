@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, desc, eq, lte, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, lte, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { bets, gameRounds, gameRulesets, platformSettings, resultAuditLogs } from '../db/schema.ts';
 import {
@@ -107,12 +107,25 @@ export async function ensureRoundForTime(mode: WinGoMode, nowMs: number = Date.n
     .limit(1);
 
   if (existing) {
-    // Update status to closed if past closesAt and still open
-    if (existing.status === 'open' && nowMs >= existing.closesAt.getTime() && nowMs < existing.endsAt.getTime()) {
+    // Transition scheduled -> open once startsAt is reached
+    if (existing.status === 'scheduled' && nowMs >= existing.startsAt.getTime() && nowMs < existing.closesAt.getTime()) {
+      const [opened] = await db
+        .update(gameRounds)
+        .set({ status: 'open' })
+        .where(and(eq(gameRounds.id, existing.id), eq(gameRounds.status, 'scheduled')))
+        .returning();
+      return opened || existing;
+    }
+    // Update status to closed if past closesAt and still open/scheduled
+    if (
+      (existing.status === 'open' || existing.status === 'scheduled') &&
+      nowMs >= existing.closesAt.getTime() &&
+      nowMs < existing.endsAt.getTime()
+    ) {
       const [closed] = await db
         .update(gameRounds)
         .set({ status: 'closed' })
-        .where(and(eq(gameRounds.id, existing.id), eq(gameRounds.status, 'open')))
+        .where(eq(gameRounds.id, existing.id))
         .returning();
       return closed || existing;
     }
@@ -311,24 +324,113 @@ export async function settleRoundById(roundId: number) {
   });
 }
 
-export async function getUpcomingRoundsPreview(mode: WinGoMode, count = 5, nowMs = Date.now()) {
+export async function getUpcomingRoundsPreview(mode: WinGoMode, count = 6, nowMs = Date.now()) {
   const ruleset = await getActiveRuleset();
   const durationMs = WINGO_MODES[mode].durationSeconds * 1000;
-  const items = [];
+  const schedules = [];
   for (let i = 1; i <= count; i++) {
-    const sched = getRoundSchedule(mode, nowMs + i * durationMs, ruleset.config);
-    items.push({
+    schedules.push(getRoundSchedule(mode, nowMs + i * durationMs, ruleset.config));
+  }
+  const periodIds = schedules.map((s) => s.periodId);
+  const existingRows =
+    periodIds.length > 0
+      ? await db.select().from(gameRounds).where(inArray(gameRounds.periodId, periodIds))
+      : [];
+  const rowMap = new Map(existingRows.map((r) => [r.periodId, r]));
+
+  return schedules.map((sched) => {
+    const dbRow = rowMap.get(sched.periodId);
+    return {
+      id: dbRow?.id ?? null,
       periodId: sched.periodId,
+      roundId: sched.periodId,
+      gameType: mode,
       mode,
-      rulesetVersion: ruleset.version,
+      rulesetVersion: dbRow?.rulesetVersion || ruleset.version,
       startsAt: sched.startsAt.toISOString(),
+      startAt: sched.startsAt.toISOString(),
       closesAt: sched.closesAt.toISOString(),
+      bettingClosesAt: sched.closesAt.toISOString(),
       endsAt: sched.endsAt.toISOString(),
+      resultAt: sched.endsAt.toISOString(),
       status: 'scheduled',
+      roundStatus: 'scheduled',
+      verificationStatus: dbRow ? 'committed' : 'pending_commitment',
+      publicationStatus: dbRow?.publicationStatus || 'scheduled',
+      serverSeedHash: dbRow?.serverSeedHash || null,
+    };
+  });
+}
+
+export async function preCommitUpcomingRound(params: {
+  mode: WinGoMode;
+  periodId: string;
+  adminUserId: number;
+  adminEmail: string | null;
+  ipAddress: string | null;
+}) {
+  const nowMs = Date.now();
+  const upcoming = await getUpcomingRoundsPreview(params.mode, 10, nowMs);
+  const match = upcoming.find((u) => u.periodId === params.periodId);
+  if (!match) {
+    throw Object.assign(
+      new Error('Only future scheduled rounds that have not opened yet can be pre-committed.'),
+      { statusCode: 400 }
+    );
+  }
+  if (Date.parse(match.startsAt) <= nowMs) {
+    throw Object.assign(new Error('Round has already opened; pre-commitment is locked.'), { statusCode: 400 });
+  }
+
+  const [existing] = await db
+    .select()
+    .from(gameRounds)
+    .where(eq(gameRounds.periodId, params.periodId))
+    .limit(1);
+
+  if (existing) {
+    return existing;
+  }
+
+  const { seed, hash } = generateSeedCommitment();
+  pendingSeedStore.set(params.periodId, seed);
+
+  const [created] = await db
+    .insert(gameRounds)
+    .values({
+      periodId: params.periodId,
+      mode: params.mode,
+      rulesetVersion: match.rulesetVersion,
+      status: 'scheduled',
+      startsAt: new Date(match.startsAt),
+      closesAt: new Date(match.closesAt),
+      endsAt: new Date(match.endsAt),
+      serverSeedHash: hash,
       publicationStatus: 'scheduled',
+    })
+    .onConflictDoNothing({ target: gameRounds.periodId })
+    .returning();
+
+  const round =
+    created ||
+    (await db.select().from(gameRounds).where(eq(gameRounds.periodId, params.periodId)).limit(1))[0];
+
+  if (round) {
+    await db.insert(resultAuditLogs).values({
+      roundId: round.id,
+      periodId: round.periodId,
+      mode: round.mode,
+      action: 'round.fairness_committed',
+      resultSource: 'csprng_auto',
+      reason: 'Pre-committed CSPRNG SHA-256 seed before round open',
+      evidence: round.serverSeedHash,
+      adminUserId: params.adminUserId,
+      adminEmail: params.adminEmail,
+      ipAddress: params.ipAddress,
     });
   }
-  return items;
+
+  return round;
 }
 
 export async function publishVerifiedRoundResult(params: {

@@ -414,7 +414,7 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
           )}
           {activeTab === 'rounds' && <AdminRoundsModule adminLang={adminLang} onNotify={notify} />}
           {activeTab === 'results' && (
-            <AdminResultManagementPanel currentUserRole={user!.role} onNotify={notify} />
+            <AdminResultManagementPanel adminLang={adminLang} currentUserRole={user!.role} onNotify={notify} />
           )}
           {activeTab === 'bet_orders' && (
             <AdminBetsModule adminLang={adminLang} scope="orders" onNotify={notify} />

@@ -17,7 +17,13 @@ import {
   Settings,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { computeRoundTiming, createClockAnchor, type ServerClockAnchor } from '../../lib/syncClock';
+import {
+  computeRoundTiming,
+  createClockAnchor,
+  getEstimatedServerNowMs,
+  type ServerClockAnchor,
+} from '../../lib/syncClock';
+import { at, type AdminLang } from './adminI18n';
 
 type WinGoMode = '30s' | '1m' | '3m' | '5m';
 
@@ -49,9 +55,11 @@ function numberDotClass(num: number | null) {
 }
 
 export function AdminResultManagementPanel({
+  adminLang,
   currentUserRole,
   onNotify,
 }: {
+  adminLang: AdminLang;
   currentUserRole: string;
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
@@ -93,6 +101,12 @@ export function AdminResultManagementPanel({
     evidence: '',
   });
   const [correcting, setCorrecting] = useState(false);
+
+  // Next Result Management state
+  const [selectedUpcomingPeriodId, setSelectedUpcomingPeriodId] = useState<string>('');
+  const [commitmentModalRound, setCommitmentModalRound] = useState<any>(null);
+  const [preCommitting, setPreCommitting] = useState(false);
+  const cutoffInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const loadOverview = useCallback(async () => {
     const targetMode = mode;
@@ -253,6 +267,46 @@ export function AdminResultManagementPanel({
   };
 
   const cur = data?.currentRound;
+  const upcoming = data?.upcomingRounds || [];
+  const selectedUpcoming =
+    upcoming.find((u: any) => u.periodId === selectedUpcomingPeriodId) || upcoming[0] || null;
+  const estServerNowMs = getEstimatedServerNowMs(clockAnchor, perfTickMs);
+  const nextStartsInSec = selectedUpcoming
+    ? Math.max(0, Math.ceil((Date.parse(selectedUpcoming.startAt || selectedUpcoming.startsAt) - estServerNowMs) / 1000))
+    : 0;
+  const nextResultInSec = selectedUpcoming
+    ? Math.max(0, Math.ceil((Date.parse(selectedUpcoming.resultAt || selectedUpcoming.endsAt) - estServerNowMs) / 1000))
+    : 0;
+
+  const handlePreCommitUpcoming = async (targetRound: any) => {
+    if (!canMutate || !targetRound) return;
+    setPreCommitting(true);
+    try {
+      const res = await apiFetch<{ round: any }>('/api/admin/result-management/upcoming/commit', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode,
+          periodId: targetRound.periodId,
+        }),
+      });
+      onNotify(`Pre-committed CSPRNG SHA-256 seed for #${targetRound.periodId}.`);
+      setCommitmentModalRound((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              id: res.round.id,
+              serverSeedHash: res.round.serverSeedHash,
+              verificationStatus: 'committed',
+            }
+          : null
+      );
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to pre-commit upcoming round.', true);
+    } finally {
+      setPreCommitting(false);
+    }
+  };
   const liveTiming = computeRoundTiming({
     anchor: clockAnchor,
     bettingClosesAtIso: cur?.bettingClosesAt || cur?.closesAt,
@@ -273,7 +327,7 @@ export function AdminResultManagementPanel({
       return () => clearTimeout(timer);
     }
   }, [cur, liveRemainingSec, loadOverview]);
-  const upcoming = data?.upcomingRounds || [];
+  const upcomingList = data?.upcomingRounds || [];
   const pendingReview = data?.pendingReviewRounds || [];
   const historyItems = data?.history?.items || [];
   const pagination = data?.history?.pagination;
@@ -450,6 +504,7 @@ export function AdminResultManagementPanel({
                     Betting Cutoff Before Result (seconds)
                   </label>
                   <input
+                    ref={cutoffInputRef}
                     type="number"
                     min={3}
                     max={60}
@@ -471,6 +526,188 @@ export function AdminResultManagementPanel({
               </form>
             </div>
           </div>
+
+          {/* NEXT RESULT MANAGEMENT CARD */}
+          {selectedUpcoming && (
+            <div className="bg-white rounded-2xl border border-orange-200/90 shadow-xs p-5 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-5 h-5 text-[#F25C2A]" />
+                    <h3 className="text-base font-extrabold text-slate-900">{at(adminLang, 'nrm_title')}</h3>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-orange-50 text-[#F25C2A] border border-orange-200">
+                      {MODE_LABELS[mode]}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">{at(adminLang, 'nrm_subtitle')}</p>
+                </div>
+
+                {/* Select Upcoming Round Control */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <label className="text-xs font-semibold text-slate-700">
+                    {at(adminLang, 'nrm_select_upcoming')}:
+                  </label>
+                  <select
+                    value={selectedUpcoming.periodId}
+                    onChange={(e) => setSelectedUpcomingPeriodId(e.target.value)}
+                    className="h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono-num font-bold text-slate-900 focus:outline-none focus:border-[#F25C2A]"
+                  >
+                    {upcomingList.map((u: any) => (
+                      <option key={u.periodId} value={u.periodId}>
+                        #{u.periodId} ({new Date(u.startAt || u.startsAt).toLocaleTimeString()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* 9 Required Fields Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500 font-medium">{at(adminLang, 'nrm_game_type')}</div>
+                  <div className="text-sm font-bold text-slate-900 mt-1">{MODE_LABELS[mode]}</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-orange-50/60 border border-orange-200/80">
+                  <div className="text-[#F25C2A] font-medium">{at(adminLang, 'nrm_next_round_no')}</div>
+                  <div className="text-sm font-mono-num font-extrabold text-slate-900 mt-1">
+                    #{selectedUpcoming.periodId}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200/70">
+                  <div className="text-rose-700 font-medium">{at(adminLang, 'nrm_countdown')}</div>
+                  <div className="text-sm font-mono-num font-extrabold text-[#D92D20] mt-1">
+                    {at(adminLang, 'nrm_starts_in')} {nextStartsInSec}s · {at(adminLang, 'nrm_result_in')} {nextResultInSec}s
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500 font-medium">{at(adminLang, 'nrm_start_time')}</div>
+                  <div className="text-sm font-mono-num font-semibold text-slate-900 mt-1">
+                    {new Date(selectedUpcoming.startAt || selectedUpcoming.startsAt).toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500 font-medium">{at(adminLang, 'nrm_closing_time')}</div>
+                  <div className="text-sm font-mono-num font-semibold text-slate-900 mt-1">
+                    {new Date(selectedUpcoming.bettingClosesAt || selectedUpcoming.closesAt).toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500 font-medium">{at(adminLang, 'nrm_result_time')}</div>
+                  <div className="text-sm font-mono-num font-semibold text-slate-900 mt-1">
+                    {new Date(selectedUpcoming.resultAt || selectedUpcoming.endsAt).toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500 font-medium">{at(adminLang, 'nrm_round_status')}</div>
+                  <div className="mt-1">
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-slate-200/80 text-slate-800">
+                      {data?.modePaused ? at(adminLang, 'nrm_paused') : at(adminLang, 'nrm_scheduled')}
+                    </span>
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500 font-medium">{at(adminLang, 'nrm_verification_status')}</div>
+                  <div className="mt-1">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase border ${
+                        selectedUpcoming.verificationStatus === 'committed'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-amber-50 text-amber-700 border-amber-200'
+                      }`}
+                    >
+                      {selectedUpcoming.verificationStatus === 'committed'
+                        ? at(adminLang, 'nrm_committed')
+                        : at(adminLang, 'nrm_pending_commit')}
+                    </span>
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500 font-medium">{at(adminLang, 'nrm_publication_status')}</div>
+                  <div className="mt-1">
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-slate-100 text-slate-700 border border-slate-200">
+                      {at(adminLang, 'nrm_scheduled')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Upcoming Round Action Controls */}
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedUpcoming.id) {
+                      handleOpenViewRound(selectedUpcoming.id);
+                    } else {
+                      setCommitmentModalRound(selectedUpcoming);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  {at(adminLang, 'nrm_view_details')}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCommitmentModalRound(selectedUpcoming)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {at(adminLang, 'nrm_view_commitment')}
+                </button>
+
+                {canMutate && (
+                  <button
+                    type="button"
+                    onClick={() => cutoffInputRef.current?.focus()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    {at(adminLang, 'nrm_configure_schedule')}
+                  </button>
+                )}
+
+                {canMutate && (
+                  <button
+                    type="button"
+                    disabled={!cur || liveBettingOpen}
+                    onClick={() => {
+                      if (cur) {
+                        setPublishModalRound(cur);
+                        setPublishForm({ resultSource: 'csprng_auto', winningNumber: 0, reason: '', evidence: '' });
+                      }
+                    }}
+                    title={liveBettingOpen ? 'Available after betting closes' : ''}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#D92D20] text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {at(adminLang, 'nrm_publish_verified')}
+                  </button>
+                )}
+
+                {canMutate && (
+                  <button
+                    type="button"
+                    onClick={handleTogglePause}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-800 cursor-pointer"
+                  >
+                    {data?.modePaused ? <PlayCircle className="w-3.5 h-3.5" /> : <PauseCircle className="w-3.5 h-3.5" />}
+                    {data?.modePaused ? at(adminLang, 'nrm_resume_future') : at(adminLang, 'nrm_pause_future')}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setSubTab('audit')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  <FileSearch className="w-3.5 h-3.5" />
+                  {at(adminLang, 'nrm_view_audit')}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Pending Review / Processing Error Rounds */}
           {pendingReview.length > 0 && (
@@ -549,7 +786,7 @@ export function AdminResultManagementPanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {upcoming.map((u: any) => (
+                  {upcomingList.map((u: any) => (
                     <tr key={u.periodId}>
                       <td className="py-2.5 px-4 font-semibold">{MODE_LABELS[mode]}</td>
                       <td className="py-2.5 px-4 font-mono-num font-bold text-slate-900">{u.periodId}</td>
@@ -906,6 +1143,61 @@ export function AdminResultManagementPanel({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Fairness Commitment Modal (Upcoming Round) */}
+      {commitmentModalRound && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                {at(adminLang, 'nrm_view_commitment')} — #{commitmentModalRound.periodId}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCommitmentModalRound(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-xs text-slate-600">
+              <div>
+                <strong>{at(adminLang, 'nrm_game_type')}:</strong> {MODE_LABELS[mode]}
+              </div>
+              <div>
+                <strong>{at(adminLang, 'nrm_start_time')}:</strong>{' '}
+                {new Date(commitmentModalRound.startAt || commitmentModalRound.startsAt).toLocaleString()}
+              </div>
+              <div>
+                <strong>{at(adminLang, 'nrm_verification_status')}:</strong>{' '}
+                {commitmentModalRound.serverSeedHash ? at(adminLang, 'nrm_committed') : at(adminLang, 'nrm_pending_commit')}
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 font-mono text-[11px] break-all">
+                {commitmentModalRound.serverSeedHash || 'Not pre-committed yet. Pre-commit a CSPRNG SHA-256 seed before betting opens.'}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCommitmentModalRound(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Close
+              </button>
+              {canMutate && !commitmentModalRound.serverSeedHash && (
+                <button
+                  type="button"
+                  disabled={preCommitting}
+                  onClick={() => handlePreCommitUpcoming(commitmentModalRound)}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                >
+                  {preCommitting ? 'Committing...' : at(adminLang, 'nrm_precommit_btn')}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
