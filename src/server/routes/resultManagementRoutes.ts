@@ -1,0 +1,390 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { and, desc, eq, gte, ilike, lte, ne, sql } from 'drizzle-orm';
+import { db } from '../../db/index.ts';
+import {
+  bets,
+  gameRounds,
+  gameRulesets,
+  platformSettings,
+  resultAuditLogs,
+} from '../../db/schema.ts';
+import { requireAdmin, requireAuth, type AuthenticatedRequest } from '../auth.ts';
+import { recordAuditLog } from '../ledger.ts';
+import {
+  correctPublishedRoundResult,
+  getActiveRuleset,
+  getLiveModeState,
+  getPausedModes,
+  getUpcomingRoundsPreview,
+  invalidateRulesetCache,
+  publishVerifiedRoundResult,
+  settleDueRounds,
+} from '../roundManager.ts';
+import { WINGO_MODES, type WinGoMode } from '../rules.ts';
+
+export const resultManagementRouter = Router();
+
+resultManagementRouter.use(requireAuth, requireAdmin(['super_admin', 'admin', 'finance', 'support']));
+
+function getClientIp(req: AuthenticatedRequest): string | null {
+  return (
+    (typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0].trim()
+      : req.ip) || null
+  );
+}
+
+resultManagementRouter.get('/overview', async (req, res) => {
+  const modeParam = String(req.query.mode || '1m') as WinGoMode;
+  const safeMode: WinGoMode = WINGO_MODES[modeParam] ? modeParam : '1m';
+  const search = String(req.query.search || '').trim();
+  const from = String(req.query.from || '').trim();
+  const to = String(req.query.to || '').trim();
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  const pageSize = Math.min(50, Math.max(5, parseInt(String(req.query.pageSize || '20'), 10) || 20));
+
+  try {
+    await settleDueRounds();
+    const [liveState, pausedModes, upcomingRounds, ruleset] = await Promise.all([
+      getLiveModeState(safeMode),
+      getPausedModes(),
+      getUpcomingRoundsPreview(safeMode, 6),
+      getActiveRuleset(),
+    ]);
+
+    const currentExposure = await db
+      .select({
+        category: bets.category,
+        selection: bets.selection,
+        betCount: sql<number>`count(*)::int`,
+        totalStake: sql<string>`COALESCE(SUM(${bets.totalStake}), 0)::numeric(18,2)::text`,
+        potentialPayout: sql<string>`COALESCE(SUM(${bets.potentialPayout}), 0)::numeric(18,2)::text`,
+      })
+      .from(bets)
+      .where(eq(bets.periodId, liveState.currentRound.periodId))
+      .groupBy(bets.category, bets.selection)
+      .orderBy(desc(sql`SUM(${bets.totalStake})`));
+
+    const pendingReviewRounds = await db
+      .select()
+      .from(gameRounds)
+      .where(and(eq(gameRounds.mode, safeMode), ne(gameRounds.status, 'settled')))
+      .orderBy(desc(gameRounds.endsAt))
+      .limit(10);
+
+    const histConditions: any[] = [eq(gameRounds.mode, safeMode), eq(gameRounds.status, 'settled')];
+    if (search) histConditions.push(ilike(gameRounds.periodId, `%${search}%`));
+    if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+      histConditions.push(gte(gameRounds.endsAt, new Date(`${from}T00:00:00.000Z`)));
+    }
+    if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+      histConditions.push(lte(gameRounds.endsAt, new Date(`${to}T23:59:59.999Z`)));
+    }
+
+    const [{ total }] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(gameRounds)
+      .where(and(...histConditions));
+
+    const historyItems = await db
+      .select()
+      .from(gameRounds)
+      .where(and(...histConditions))
+      .orderBy(desc(gameRounds.endsAt))
+      .limit(pageSize)
+      .offset((page - 1) * pageSize);
+
+    const auditLogs = await db
+      .select()
+      .from(resultAuditLogs)
+      .where(eq(resultAuditLogs.mode, safeMode))
+      .orderBy(desc(resultAuditLogs.createdAt))
+      .limit(50);
+
+    return res.json({
+      mode: safeMode,
+      modePaused: liveState.modePaused,
+      pausedModes,
+      serverTimeMs: liveState.serverTimeMs,
+      ruleset,
+      currentRound: liveState.currentRound,
+      upcomingRounds,
+      pendingReviewRounds,
+      currentExposure,
+      history: {
+        items: historyItems,
+        pagination: {
+          page,
+          pageSize,
+          total: total || 0,
+          totalPages: Math.max(1, Math.ceil((total || 0) / pageSize)),
+        },
+      },
+      auditLogs,
+    });
+  } catch (error) {
+    console.error('Result management overview error:', error);
+    return res.status(500).json({ error: 'Unable to load Result Management data.' });
+  }
+});
+
+resultManagementRouter.get('/rounds/:id', async (req, res) => {
+  const roundId = parseInt(req.params.id, 10);
+  if (!Number.isInteger(roundId)) {
+    return res.status(400).json({ error: 'Invalid round ID.' });
+  }
+  try {
+    const [round] = await db.select().from(gameRounds).where(eq(gameRounds.id, roundId)).limit(1);
+    if (!round) {
+      return res.status(404).json({ error: 'Round not found.' });
+    }
+    const [betStats] = await db
+      .select({
+        betCount: sql<number>`count(*)::int`,
+        totalStake: sql<string>`COALESCE(SUM(${bets.totalStake}), 0)::numeric(18,2)::text`,
+        totalPayout: sql<string>`COALESCE(SUM(${bets.actualPayout}), 0)::numeric(18,2)::text`,
+      })
+      .from(bets)
+      .where(eq(bets.roundId, round.id));
+
+    const logs = await db
+      .select()
+      .from(resultAuditLogs)
+      .where(eq(resultAuditLogs.roundId, round.id))
+      .orderBy(desc(resultAuditLogs.createdAt));
+
+    return res.json({ round, betStats, auditLogs: logs });
+  } catch (error) {
+    console.error('Result round detail error:', error);
+    return res.status(500).json({ error: 'Unable to load round details.' });
+  }
+});
+
+resultManagementRouter.post(
+  '/rounds/:id/publish',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const roundId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(roundId)) {
+      return res.status(400).json({ error: 'Invalid round ID.' });
+    }
+    const schema = z.object({
+      resultSource: z.enum(['csprng_auto', 'official_verified']).default('csprng_auto'),
+      winningNumber: z.number().int().min(0).max(9).optional(),
+      reason: z.string().trim().max(300).optional(),
+      evidence: z.string().trim().max(500).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid publish payload.' });
+    }
+
+    try {
+      const settledRound = await publishVerifiedRoundResult({
+        roundId,
+        winningNumber: parsed.data.winningNumber,
+        resultSource: parsed.data.resultSource,
+        reason: parsed.data.reason,
+        evidence: parsed.data.evidence,
+        adminUserId: req.authUser!.id,
+        adminEmail: req.authUser!.email || req.authUser!.username || null,
+        ipAddress: getClientIp(req),
+      });
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.username,
+        action: 'admin.result_published',
+        entityType: 'game_round',
+        entityId: settledRound.periodId,
+        details: {
+          mode: settledRound.mode,
+          winningNumber: settledRound.winningNumber,
+          resultSource: settledRound.resultSource,
+        },
+        ipAddress: getClientIp(req) || undefined,
+      });
+
+      return res.json({ round: settledRound });
+    } catch (error: any) {
+      const status = error?.statusCode || 500;
+      return res.status(status).json({ error: error?.message || 'Unable to publish verified result.' });
+    }
+  }
+);
+
+resultManagementRouter.post(
+  '/rounds/:id/correct',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const roundId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(roundId)) {
+      return res.status(400).json({ error: 'Invalid round ID.' });
+    }
+    const schema = z.object({
+      newWinningNumber: z.number().int().min(0).max(9),
+      reason: z.string().trim().min(8, 'Correction reason must be at least 8 characters.').max(400),
+      evidence: z.string().trim().min(8, 'Verifiable evidence must be at least 8 characters.').max(600),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid correction payload.' });
+    }
+
+    try {
+      const updatedRound = await correctPublishedRoundResult({
+        roundId,
+        newWinningNumber: parsed.data.newWinningNumber,
+        reason: parsed.data.reason,
+        evidence: parsed.data.evidence,
+        adminUserId: req.authUser!.id,
+        adminEmail: req.authUser!.email || req.authUser!.username || null,
+        ipAddress: getClientIp(req),
+      });
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.username,
+        action: 'admin.result_corrected',
+        entityType: 'game_round',
+        entityId: updatedRound.periodId,
+        details: {
+          mode: updatedRound.mode,
+          newWinningNumber: updatedRound.winningNumber,
+          reason: parsed.data.reason,
+        },
+        ipAddress: getClientIp(req) || undefined,
+      });
+
+      return res.json({ round: updatedRound });
+    } catch (error: any) {
+      const status = error?.statusCode || 500;
+      return res.status(status).json({ error: error?.message || 'Unable to apply audited correction.' });
+    }
+  }
+);
+
+resultManagementRouter.post(
+  '/pause',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      mode: z.enum(['30s', '1m', '3m', '5m']),
+      paused: z.boolean(),
+      reason: z.string().trim().max(300).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid pause request.' });
+    }
+
+    try {
+      const current = await getPausedModes();
+      const next = { ...current, [parsed.data.mode]: parsed.data.paused };
+      await db
+        .insert(platformSettings)
+        .values({
+          key: 'paused_modes',
+          valueJson: next,
+          updatedByUserId: req.authUser!.id,
+        })
+        .onConflictDoUpdate({
+          target: platformSettings.key,
+          set: {
+            valueJson: next,
+            updatedByUserId: req.authUser!.id,
+            updatedAt: new Date(),
+          },
+        });
+
+      const [latestRound] = await db
+        .select()
+        .from(gameRounds)
+        .where(eq(gameRounds.mode, parsed.data.mode))
+        .orderBy(desc(gameRounds.endsAt))
+        .limit(1);
+
+      if (latestRound) {
+        await db.insert(resultAuditLogs).values({
+          roundId: latestRound.id,
+          periodId: latestRound.periodId,
+          mode: parsed.data.mode,
+          action: parsed.data.paused ? 'schedule.paused' : 'schedule.resumed',
+          reason: parsed.data.reason || (parsed.data.paused ? 'Maintenance pause by admin' : 'Resumed by admin'),
+          adminUserId: req.authUser!.id,
+          adminEmail: req.authUser!.email || req.authUser!.username || null,
+          ipAddress: getClientIp(req),
+        });
+      }
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.username,
+        action: parsed.data.paused ? 'admin.mode_paused' : 'admin.mode_resumed',
+        entityType: 'game_mode',
+        entityId: parsed.data.mode,
+        details: { paused: parsed.data.paused, reason: parsed.data.reason || null },
+        ipAddress: getClientIp(req) || undefined,
+      });
+
+      return res.json({ pausedModes: next });
+    } catch (error) {
+      console.error('Result pause error:', error);
+      return res.status(500).json({ error: 'Unable to update game schedule pause state.' });
+    }
+  }
+);
+
+resultManagementRouter.put(
+  '/schedule-config',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      mode: z.enum(['30s', '1m', '3m', '5m']),
+      bettingCutoffSeconds: z.number().int().min(3).max(60),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Cutoff seconds must be between 3 and 60.' });
+    }
+
+    try {
+      const ruleset = await getActiveRuleset();
+      const maxDuration = WINGO_MODES[parsed.data.mode].durationSeconds;
+      if (parsed.data.bettingCutoffSeconds >= maxDuration) {
+        return res.status(400).json({ error: `Cutoff must be less than ${maxDuration}s for WinGo ${parsed.data.mode}.` });
+      }
+
+      const nextConfig = {
+        ...ruleset.config,
+        cutoffs: {
+          ...ruleset.config.cutoffs,
+          [parsed.data.mode]: parsed.data.bettingCutoffSeconds,
+        },
+      };
+
+      await db
+        .update(gameRulesets)
+        .set({ configJson: nextConfig })
+        .where(eq(gameRulesets.id, ruleset.id));
+
+      invalidateRulesetCache();
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.username,
+        action: 'admin.schedule_config_updated',
+        entityType: 'game_ruleset',
+        entityId: ruleset.version,
+        details: { mode: parsed.data.mode, bettingCutoffSeconds: parsed.data.bettingCutoffSeconds },
+        ipAddress: getClientIp(req) || undefined,
+      });
+
+      return res.json({ ruleset: { ...ruleset, config: nextConfig } });
+    } catch (error) {
+      console.error('Schedule config update error:', error);
+      return res.status(500).json({ error: 'Unable to update schedule configuration.' });
+    }
+  }
+);

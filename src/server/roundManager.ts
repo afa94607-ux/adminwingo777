@@ -1,6 +1,7 @@
+import crypto from 'crypto';
 import { and, desc, eq, lte, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { bets, gameRounds, gameRulesets, platformSettings } from '../db/schema.ts';
+import { bets, gameRounds, gameRulesets, platformSettings, resultAuditLogs } from '../db/schema.ts';
 import {
   DEFAULT_DEMO_RULESET,
   WINGO_MODES,
@@ -134,6 +135,7 @@ export async function ensureRoundForTime(mode: WinGoMode, nowMs: number = Date.n
       closesAt: schedule.closesAt,
       endsAt: schedule.endsAt,
       serverSeedHash: hash,
+      publicationStatus: 'scheduled',
     })
     .onConflictDoNothing({ target: gameRounds.periodId })
     .returning();
@@ -284,6 +286,7 @@ export async function settleRoundById(roundId: number) {
       });
     }
 
+    const settledNow = new Date();
     const [settledRound] = await tx
       .update(gameRounds)
       .set({
@@ -293,14 +296,356 @@ export async function settleRoundById(roundId: number) {
         winningSize: classified.size,
         serverSeedHash: updatedHash,
         serverSeedReveal: revealSeed,
-        settledAt: new Date(),
+        settledAt: settledNow,
         totalWagered: formatMoney(totalWagered),
         totalPayout: formatMoney(totalPayout),
+        resultSource: 'csprng_auto',
+        publicationStatus: 'published',
+        publishedAt: settledNow,
+        processingError: null,
       })
       .where(eq(gameRounds.id, round.id))
       .returning();
 
     return settledRound;
+  });
+}
+
+export async function getUpcomingRoundsPreview(mode: WinGoMode, count = 5, nowMs = Date.now()) {
+  const ruleset = await getActiveRuleset();
+  const durationMs = WINGO_MODES[mode].durationSeconds * 1000;
+  const items = [];
+  for (let i = 1; i <= count; i++) {
+    const sched = getRoundSchedule(mode, nowMs + i * durationMs, ruleset.config);
+    items.push({
+      periodId: sched.periodId,
+      mode,
+      rulesetVersion: ruleset.version,
+      startsAt: sched.startsAt.toISOString(),
+      closesAt: sched.closesAt.toISOString(),
+      endsAt: sched.endsAt.toISOString(),
+      status: 'scheduled',
+      publicationStatus: 'scheduled',
+    });
+  }
+  return items;
+}
+
+export async function publishVerifiedRoundResult(params: {
+  roundId: number;
+  winningNumber?: number;
+  resultSource: 'csprng_auto' | 'official_verified';
+  reason?: string;
+  evidence?: string;
+  adminUserId: number;
+  adminEmail: string | null;
+  ipAddress: string | null;
+}) {
+  const ruleset = await getActiveRuleset();
+
+  return db.transaction(async (tx) => {
+    const [round] = await tx
+      .select()
+      .from(gameRounds)
+      .where(eq(gameRounds.id, params.roundId))
+      .for('update')
+      .limit(1);
+
+    if (!round) {
+      throw Object.assign(new Error('Round not found.'), { statusCode: 404 });
+    }
+    if (round.status === 'settled') {
+      throw Object.assign(new Error('This round is already settled and published. Duplicate publication is blocked.'), {
+        statusCode: 409,
+      });
+    }
+    const now = new Date();
+    if (round.status === 'open' && now.getTime() < round.closesAt.getTime()) {
+      throw Object.assign(
+        new Error('Betting is still open for this round. Results cannot be selected or published before betting closes.'),
+        { statusCode: 400 }
+      );
+    }
+
+    let winningNumber: number;
+    let revealSeed = pendingSeedStore.get(round.periodId);
+    let updatedHash = round.serverSeedHash;
+
+    if (params.resultSource === 'official_verified') {
+      if (
+        typeof params.winningNumber !== 'number' ||
+        !Number.isInteger(params.winningNumber) ||
+        params.winningNumber < 0 ||
+        params.winningNumber > 9
+      ) {
+        throw Object.assign(new Error('Winning number must be an integer between 0 and 9.'), { statusCode: 400 });
+      }
+      if (!params.reason || params.reason.trim().length < 5 || !params.evidence || params.evidence.trim().length < 5) {
+        throw Object.assign(
+          new Error('Official verified publication requires both a reason and verifiable evidence (min 5 characters each).'),
+          { statusCode: 400 }
+        );
+      }
+      winningNumber = params.winningNumber;
+      pendingSeedStore.delete(round.periodId);
+    } else {
+      if (!revealSeed) {
+        const fresh = generateSeedCommitment();
+        revealSeed = fresh.seed;
+        updatedHash = fresh.hash;
+      } else {
+        pendingSeedStore.delete(round.periodId);
+      }
+      winningNumber = deriveWinningNumber(revealSeed, round.periodId);
+    }
+
+    const classified = classifyNumber(winningNumber, ruleset.config);
+    const roundBets = await tx
+      .select()
+      .from(bets)
+      .where(and(eq(bets.roundId, round.id), eq(bets.status, 'pending')));
+
+    let totalWagered = 0;
+    let totalPayout = 0;
+
+    for (const bet of roundBets) {
+      const stake = parseFloat(bet.totalStake);
+      const netStake = parseFloat(bet.netStake);
+      totalWagered = roundMoney(totalWagered + stake);
+
+      const evalResult = evaluateBetOutcome(
+        bet.category as BetCategory,
+        bet.selection,
+        netStake,
+        winningNumber,
+        ruleset.config
+      );
+
+      totalPayout = roundMoney(totalPayout + evalResult.payout);
+
+      await tx
+        .update(bets)
+        .set({
+          status: evalResult.status,
+          actualPayout: formatMoney(evalResult.payout),
+          settledAt: now,
+        })
+        .where(eq(bets.id, bet.id));
+
+      if (evalResult.status === 'won' && evalResult.payout > 0) {
+        await applyWalletMutationTx(tx, {
+          userId: bet.userId,
+          type: 'payout',
+          amount: evalResult.payout,
+          idempotencyKey: `payout:${bet.ticketId}`,
+          sourceType: 'bet',
+          sourceId: bet.ticketId,
+          note: `WinGo ${bet.mode} #${round.periodId} win (${bet.selection} -> #${winningNumber})`,
+          reservedDelta: -stake,
+          totalsDelta: { won: evalResult.payout },
+        });
+      } else {
+        await applyWalletMutationTx(tx, {
+          userId: bet.userId,
+          type: 'payout',
+          amount: 0,
+          idempotencyKey: `settle-loss:${bet.ticketId}`,
+          sourceType: 'bet',
+          sourceId: bet.ticketId,
+          note: `WinGo ${bet.mode} #${round.periodId} settled (outcome #${winningNumber})`,
+          reservedDelta: -stake,
+        });
+      }
+
+      await distributeReferralCommissionsTx(tx, {
+        sourceUserId: bet.userId,
+        sourceRef: `bet:${bet.ticketId}`,
+        baseAmount: stake,
+        tier1Percent: ruleset.config.commissionRates.tier1Percent,
+        tier2Percent: ruleset.config.commissionRates.tier2Percent,
+      });
+    }
+
+    const [settledRound] = await tx
+      .update(gameRounds)
+      .set({
+        status: 'settled',
+        winningNumber,
+        winningColors: classified.colors,
+        winningSize: classified.size,
+        serverSeedHash: updatedHash,
+        serverSeedReveal: revealSeed || null,
+        settledAt: now,
+        totalWagered: formatMoney(totalWagered),
+        totalPayout: formatMoney(totalPayout),
+        resultSource: params.resultSource,
+        publicationStatus: 'published',
+        verifiedByUserId: params.adminUserId,
+        verifiedAt: now,
+        publishedByUserId: params.adminUserId,
+        publishedAt: now,
+        processingError: null,
+      })
+      .where(eq(gameRounds.id, round.id))
+      .returning();
+
+    await tx.insert(resultAuditLogs).values({
+      roundId: round.id,
+      periodId: round.periodId,
+      mode: round.mode,
+      action: 'result.published',
+      previousNumber: round.winningNumber ?? null,
+      newNumber: winningNumber,
+      resultSource: params.resultSource,
+      reason: params.reason?.trim() || 'Verified & published by administrator',
+      evidence: params.evidence?.trim() || 'Pre-committed CSPRNG verification',
+      adminUserId: params.adminUserId,
+      adminEmail: params.adminEmail,
+      ipAddress: params.ipAddress,
+    });
+
+    return settledRound;
+  });
+}
+
+export async function correctPublishedRoundResult(params: {
+  roundId: number;
+  newWinningNumber: number;
+  reason: string;
+  evidence: string;
+  adminUserId: number;
+  adminEmail: string | null;
+  ipAddress: string | null;
+}) {
+  if (!Number.isInteger(params.newWinningNumber) || params.newWinningNumber < 0 || params.newWinningNumber > 9) {
+    throw Object.assign(new Error('New winning number must be between 0 and 9.'), { statusCode: 400 });
+  }
+  if (params.reason.trim().length < 8 || params.evidence.trim().length < 8) {
+    throw Object.assign(
+      new Error('Audited result correction requires detailed reason and evidence (min 8 characters each).'),
+      { statusCode: 400 }
+    );
+  }
+
+  const ruleset = await getActiveRuleset();
+
+  return db.transaction(async (tx) => {
+    const [round] = await tx
+      .select()
+      .from(gameRounds)
+      .where(eq(gameRounds.id, params.roundId))
+      .for('update')
+      .limit(1);
+
+    if (!round) {
+      throw Object.assign(new Error('Round not found.'), { statusCode: 404 });
+    }
+    if (round.status !== 'settled') {
+      throw Object.assign(new Error('Only settled rounds can undergo audited result correction.'), { statusCode: 400 });
+    }
+    if (round.winningNumber === params.newWinningNumber) {
+      throw Object.assign(new Error('New winning number matches the existing published result.'), { statusCode: 400 });
+    }
+
+    const previousNumber = round.winningNumber;
+    const classified = classifyNumber(params.newWinningNumber, ruleset.config);
+    const corrId = crypto.randomBytes(4).toString('hex');
+    const now = new Date();
+
+    const roundBets = await tx
+      .select()
+      .from(bets)
+      .where(eq(bets.roundId, round.id));
+
+    let totalWagered = 0;
+    let totalPayout = 0;
+
+    for (const bet of roundBets) {
+      if (bet.status === 'refunded' || bet.status === 'pending') continue;
+      const stake = parseFloat(bet.totalStake);
+      const netStake = parseFloat(bet.netStake);
+      const oldPayout = parseFloat(bet.actualPayout || '0');
+      totalWagered = roundMoney(totalWagered + stake);
+
+      const newEval = evaluateBetOutcome(
+        bet.category as BetCategory,
+        bet.selection,
+        netStake,
+        params.newWinningNumber,
+        ruleset.config
+      );
+      totalPayout = roundMoney(totalPayout + newEval.payout);
+
+      if (oldPayout > 0) {
+        await applyWalletMutationTx(tx, {
+          userId: bet.userId,
+          type: 'admin_adjustment',
+          amount: -oldPayout,
+          idempotencyKey: `corr-rev:${bet.ticketId}:${corrId}`,
+          sourceType: 'bet_correction',
+          sourceId: `${round.periodId}:${corrId}`,
+          note: `WinGo ${bet.mode} #${round.periodId} result correction reversal (#${previousNumber} -> #${params.newWinningNumber})`,
+          totalsDelta: { won: -oldPayout },
+        });
+      }
+
+      if (newEval.status === 'won' && newEval.payout > 0) {
+        await applyWalletMutationTx(tx, {
+          userId: bet.userId,
+          type: 'payout',
+          amount: newEval.payout,
+          idempotencyKey: `corr-pay:${bet.ticketId}:${corrId}`,
+          sourceType: 'bet_correction',
+          sourceId: `${round.periodId}:${corrId}`,
+          note: `WinGo ${bet.mode} #${round.periodId} corrected payout (#${params.newWinningNumber})`,
+          totalsDelta: { won: newEval.payout },
+        });
+      }
+
+      await tx
+        .update(bets)
+        .set({
+          status: newEval.status,
+          actualPayout: formatMoney(newEval.payout),
+          settledAt: now,
+        })
+        .where(eq(bets.id, bet.id));
+    }
+
+    const [updatedRound] = await tx
+      .update(gameRounds)
+      .set({
+        winningNumber: params.newWinningNumber,
+        winningColors: classified.colors,
+        winningSize: classified.size,
+        totalWagered: formatMoney(totalWagered),
+        totalPayout: formatMoney(totalPayout),
+        resultSource: 'audited_correction',
+        publicationStatus: 'published',
+        verifiedByUserId: params.adminUserId,
+        verifiedAt: now,
+        publishedByUserId: params.adminUserId,
+        publishedAt: now,
+      })
+      .where(eq(gameRounds.id, round.id))
+      .returning();
+
+    await tx.insert(resultAuditLogs).values({
+      roundId: round.id,
+      periodId: round.periodId,
+      mode: round.mode,
+      action: 'result.corrected',
+      previousNumber,
+      newNumber: params.newWinningNumber,
+      resultSource: 'audited_correction',
+      reason: params.reason.trim(),
+      evidence: params.evidence.trim(),
+      adminUserId: params.adminUserId,
+      adminEmail: params.adminEmail,
+      ipAddress: params.ipAddress,
+    });
+
+    return updatedRound;
   });
 }
 

@@ -70,6 +70,7 @@ import {
   AdminAuditLogsModule,
 } from './admin/AdminSystemModules';
 import { AdminMasterPanel } from './admin/AdminMasterPanel';
+import { AdminResultManagementPanel } from './admin/AdminResultManagementPanel';
 
 type AdminModuleId =
   | 'dashboard'
@@ -412,7 +413,9 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
             <AdminGamesModule adminLang={adminLang} currentUserRole={user!.role} onNotify={notify} />
           )}
           {activeTab === 'rounds' && <AdminRoundsModule adminLang={adminLang} onNotify={notify} />}
-          {activeTab === 'results' && <AdminResultsModule adminLang={adminLang} onNotify={notify} />}
+          {activeTab === 'results' && (
+            <AdminResultManagementPanel currentUserRole={user!.role} onNotify={notify} />
+          )}
           {activeTab === 'bet_orders' && (
             <AdminBetsModule adminLang={adminLang} scope="orders" onNotify={notify} />
           )}

@@ -114,6 +114,13 @@ export const gameRounds = pgTable('game_rounds', {
   settledAt: timestamp('settled_at'),
   totalWagered: numeric('total_wagered', { precision: 18, scale: 2 }).notNull().default('0.00'),
   totalPayout: numeric('total_payout', { precision: 18, scale: 2 }).notNull().default('0.00'),
+  resultSource: text('result_source').notNull().default('csprng_auto'),
+  publicationStatus: text('publication_status').notNull().default('published'),
+  verifiedByUserId: integer('verified_by_user_id').references(() => users.id),
+  verifiedAt: timestamp('verified_at'),
+  publishedByUserId: integer('published_by_user_id').references(() => users.id),
+  publishedAt: timestamp('published_at'),
+  processingError: text('processing_error'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -395,6 +402,25 @@ export const masterAuditLogs = pgTable('master_audit_logs', {
   masterId: integer('master_id').references(() => masterAccounts.id),
   action: text('action').notNull(),
   detailsJson: jsonb('details_json'),
+  ipAddress: text('ip_address'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const resultAuditLogs = pgTable('result_audit_logs', {
+  id: serial('id').primaryKey(),
+  roundId: integer('round_id')
+    .references(() => gameRounds.id, { onDelete: 'cascade' })
+    .notNull(),
+  periodId: text('period_id').notNull(),
+  mode: text('mode').notNull(),
+  action: text('action').notNull(),
+  previousNumber: integer('previous_number'),
+  newNumber: integer('new_number'),
+  resultSource: text('result_source'),
+  reason: text('reason'),
+  evidence: text('evidence'),
+  adminUserId: integer('admin_user_id').references(() => users.id),
+  adminEmail: text('admin_email'),
   ipAddress: text('ip_address'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });

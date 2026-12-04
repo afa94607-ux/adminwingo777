@@ -12,6 +12,7 @@ import { walletRouter } from './src/server/routes/walletRoutes.ts';
 import { communityRouter } from './src/server/routes/communityRoutes.ts';
 import { adminRouter } from './src/server/routes/adminRoutes.ts';
 import { masterRouter, masterAdminRouter } from './src/server/routes/masterRoutes.ts';
+import { resultManagementRouter } from './src/server/routes/resultManagementRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -141,6 +142,7 @@ async function startServer() {
   app.use('/api', communityRouter);
   app.use('/api/master', masterRouter);
   app.use('/api/admin/masters', masterAdminRouter);
+  app.use('/api/admin/result-management', resultManagementRouter);
   app.use('/api/admin', adminRouter);
 
   // Unknown API route handler

@@ -1,0 +1,934 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ShieldCheck,
+  Clock,
+  PauseCircle,
+  PlayCircle,
+  CheckCircle2,
+  Eye,
+  FileSearch,
+  Edit3,
+  AlertTriangle,
+  RefreshCw,
+  Search,
+  ChevronLeft,
+  ChevronRight,
+  X,
+  Settings,
+} from 'lucide-react';
+import { apiFetch } from '../../lib/api';
+
+type WinGoMode = '30s' | '1m' | '3m' | '5m';
+
+const MODE_LABELS: Record<WinGoMode, string> = {
+  '30s': 'WinGo 30 Seconds',
+  '1m': 'WinGo 1 Minute',
+  '3m': 'WinGo 3 Minutes',
+  '5m': 'WinGo 5 Minutes',
+};
+
+function classifyDisplay(num: number | null) {
+  if (num === null || num === undefined) return { colors: '-', size: '-' };
+  const colors =
+    num === 0
+      ? 'Red + Violet'
+      : num === 5
+      ? 'Green + Violet'
+      : num % 2 === 1
+      ? 'Green'
+      : 'Red';
+  const size = num >= 5 ? 'Big' : 'Small';
+  return { colors, size };
+}
+
+function numberDotClass(num: number | null) {
+  if (num === null || num === undefined) return 'bg-slate-200 text-slate-600';
+  if (num === 0 || num === 5) return 'bg-violet-600 text-white';
+  return num % 2 === 1 ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white';
+}
+
+export function AdminResultManagementPanel({
+  currentUserRole,
+  onNotify,
+}: {
+  currentUserRole: string;
+  onNotify: (msg: string, isError?: boolean) => void;
+}) {
+  const canMutate = currentUserRole === 'super_admin' || currentUserRole === 'admin';
+
+  const [mode, setMode] = useState<WinGoMode>('1m');
+  const [subTab, setSubTab] = useState<'overview' | 'history' | 'audit'>('overview');
+  const [search, setSearch] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<any>(null);
+
+  // Schedule cutoff editor
+  const [cutoffInput, setCutoffInput] = useState('5');
+  const [savingCutoff, setSavingCutoff] = useState(false);
+
+  // Modals: View / Publish / Correct
+  const [viewRoundModal, setViewRoundModal] = useState<any>(null);
+  const [publishModalRound, setPublishModalRound] = useState<any>(null);
+  const [publishForm, setPublishForm] = useState({
+    resultSource: 'csprng_auto' as 'csprng_auto' | 'official_verified',
+    winningNumber: 0,
+    reason: '',
+    evidence: '',
+  });
+  const [publishing, setPublishing] = useState(false);
+
+  const [correctModalRound, setCorrectModalRound] = useState<any>(null);
+  const [correctForm, setCorrectForm] = useState({
+    newWinningNumber: 0,
+    reason: '',
+    evidence: '',
+  });
+  const [correcting, setCorrecting] = useState(false);
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        mode,
+        page: String(page),
+        pageSize: '15',
+      });
+      if (search.trim()) params.set('search', search.trim());
+      if (from) params.set('from', from);
+      if (to) params.set('to', to);
+      const res = await apiFetch<any>(`/api/admin/result-management/overview?${params.toString()}`);
+      setData(res);
+      const c = res?.ruleset?.config?.cutoffs?.[mode];
+      if (typeof c === 'number') setCutoffInput(String(c));
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to load Result Management data.', true);
+    } finally {
+      setLoading(false);
+    }
+  }, [mode, page, search, from, to, onNotify]);
+
+  useEffect(() => {
+    loadOverview();
+    const iv = setInterval(() => {
+      if (subTab === 'overview') loadOverview().catch(() => {});
+    }, 5000);
+    return () => clearInterval(iv);
+  }, [loadOverview, subTab]);
+
+  const handleTogglePause = async () => {
+    if (!canMutate) return;
+    const nextPaused = !data?.modePaused;
+    try {
+      await apiFetch('/api/admin/result-management/pause', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode,
+          paused: nextPaused,
+          reason: nextPaused ? 'Paused via Result Management' : 'Resumed via Result Management',
+        }),
+      });
+      onNotify(`${MODE_LABELS[mode]} ${nextPaused ? 'paused' : 'resumed'}.`);
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to update schedule state.', true);
+    }
+  };
+
+  const handleSaveCutoff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate) return;
+    setSavingCutoff(true);
+    try {
+      await apiFetch('/api/admin/result-management/schedule-config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          mode,
+          bettingCutoffSeconds: Number(cutoffInput),
+        }),
+      });
+      onNotify(`Updated betting cutoff for ${MODE_LABELS[mode]} to ${cutoffInput}s.`);
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to update schedule configuration.', true);
+    } finally {
+      setSavingCutoff(false);
+    }
+  };
+
+  const handleOpenViewRound = async (roundId: number) => {
+    try {
+      const res = await apiFetch<any>(`/api/admin/result-management/rounds/${roundId}`);
+      setViewRoundModal(res);
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to load round details.', true);
+    }
+  };
+
+  const handlePublishSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!publishModalRound) return;
+    setPublishing(true);
+    try {
+      await apiFetch(`/api/admin/result-management/rounds/${publishModalRound.id}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({
+          resultSource: publishForm.resultSource,
+          winningNumber:
+            publishForm.resultSource === 'official_verified' ? Number(publishForm.winningNumber) : undefined,
+          reason: publishForm.reason.trim() || undefined,
+          evidence: publishForm.evidence.trim() || undefined,
+        }),
+      });
+      onNotify(`Published verified result for round #${publishModalRound.periodId}.`);
+      setPublishModalRound(null);
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to publish result.', true);
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleCorrectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correctModalRound) return;
+    setCorrecting(true);
+    try {
+      await apiFetch(`/api/admin/result-management/rounds/${correctModalRound.id}/correct`, {
+        method: 'POST',
+        body: JSON.stringify({
+          newWinningNumber: Number(correctForm.newWinningNumber),
+          reason: correctForm.reason.trim(),
+          evidence: correctForm.evidence.trim(),
+        }),
+      });
+      onNotify(`Audited correction applied for round #${correctModalRound.periodId}.`);
+      setCorrectModalRound(null);
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to apply audited correction.', true);
+    } finally {
+      setCorrecting(false);
+    }
+  };
+
+  const cur = data?.currentRound;
+  const upcoming = data?.upcomingRounds || [];
+  const pendingReview = data?.pendingReviewRounds || [];
+  const historyItems = data?.history?.items || [];
+  const pagination = data?.history?.pagination;
+  const auditLogs = data?.auditLogs || [];
+
+  return (
+    <div className="space-y-5">
+      {/* Fairness & Lifecycle Header */}
+      <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex flex-wrap items-start justify-between gap-3 text-xs text-emerald-950">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-bold text-sm">WinGo777 Result Management &amp; Fair Lifecycle</div>
+            <div className="text-emerald-800">
+              Scheduled → Betting Open → Betting Closed → Result Verified → Settled → Published. Results cannot be selected while betting is open or based on player bets.
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => loadOverview()}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-emerald-200 text-emerald-800 font-semibold hover:bg-emerald-100/50 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      {/* Mode Selector + Subtabs + Pause Toggle */}
+      <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(['30s', '1m', '3m', '5m'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => {
+                setMode(m);
+                setPage(1);
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                mode === m
+                  ? 'bg-[#D92D20] text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              {MODE_LABELS[m]}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(['overview', 'history', 'audit'] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setSubTab(t)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize border transition cursor-pointer ${
+                subTab === t
+                  ? 'border-[#D92D20] bg-rose-50 text-[#D92D20]'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {t === 'overview' ? 'Current & Upcoming' : t === 'history' ? 'Result History' : 'Audit Log'}
+            </button>
+          ))}
+
+          {canMutate && (
+            <button
+              type="button"
+              onClick={handleTogglePause}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                data?.modePaused
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              {data?.modePaused ? <PlayCircle className="w-4 h-4" /> : <PauseCircle className="w-4 h-4" />}
+              {data?.modePaused ? 'Resume Future Rounds' : 'Pause Future Rounds'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {subTab === 'overview' && (
+        <>
+          {/* Current Round Summary + Schedule Rules */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">Current Active Round ({MODE_LABELS[mode]})</h3>
+                {cur && (
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase border ${
+                      cur.bettingOpen
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-200'
+                    }`}
+                  >
+                    {cur.bettingOpen ? 'Betting Open' : 'Betting Closed'}
+                  </span>
+                )}
+              </div>
+
+              {cur && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-slate-500">Round Number</div>
+                    <div className="font-mono-num font-bold text-slate-900 mt-1">{cur.periodId}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200/70">
+                    <div className="text-rose-600">Countdown</div>
+                    <div className="text-lg font-mono-num font-extrabold text-[#D92D20] mt-0.5">
+                      {String(cur.remainingSeconds ?? 0).padStart(2, '0')}s
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-slate-500">Closing Time</div>
+                    <div className="font-mono-num font-semibold text-slate-800 mt-1">
+                      {new Date(cur.closesAt).toLocaleTimeString()}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-slate-500">Scheduled Result</div>
+                    <div className="font-mono-num font-semibold text-slate-800 mt-1">
+                      {new Date(cur.endsAt).toLocaleTimeString()}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {cur && canMutate && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="text-[11px] font-mono text-slate-500 truncate max-w-md">
+                    SHA-256 Commitment: {cur.serverSeedHash}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenViewRound(cur.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      View Round
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cur.bettingOpen}
+                      onClick={() => {
+                        setPublishModalRound(cur);
+                        setPublishForm({ resultSource: 'csprng_auto', winningNumber: 0, reason: '', evidence: '' });
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#D92D20] text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Review &amp; Publish
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Future Draw Schedule Configuration */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3">
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-[#D92D20]" />
+                <h3 className="text-sm font-bold text-slate-900">Draw Schedule Rules</h3>
+              </div>
+              <p className="text-xs text-slate-500">
+                Active Ruleset: <strong>{data?.ruleset?.version || 'v1.0'}</strong>
+              </p>
+              <form onSubmit={handleSaveCutoff} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Betting Cutoff Before Result (seconds)
+                  </label>
+                  <input
+                    type="number"
+                    min={3}
+                    max={60}
+                    disabled={!canMutate}
+                    value={cutoffInput}
+                    onChange={(e) => setCutoffInput(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#D92D20]"
+                  />
+                </div>
+                {canMutate && (
+                  <button
+                    type="submit"
+                    disabled={savingCutoff}
+                    className="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingCutoff ? 'Saving...' : 'Save Schedule Rule'}
+                  </button>
+                )}
+              </form>
+            </div>
+          </div>
+
+          {/* Pending Review / Processing Error Rounds */}
+          {pendingReview.length > 0 && (
+            <div className="bg-white rounded-2xl border border-amber-200 p-5 space-y-3">
+              <div className="flex items-center gap-2 text-amber-800">
+                <AlertTriangle className="w-4 h-4" />
+                <h3 className="text-sm font-bold">Rounds Pending Verification / Processing</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-amber-50/70 text-amber-900 border-b border-amber-200">
+                      <th className="py-2.5 px-3">Round Number</th>
+                      <th className="py-2.5 px-3">Start</th>
+                      <th className="py-2.5 px-3">Closing</th>
+                      <th className="py-2.5 px-3">Scheduled Result</th>
+                      <th className="py-2.5 px-3">Status</th>
+                      <th className="py-2.5 px-3">Error</th>
+                      <th className="py-2.5 px-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-amber-100">
+                    {pendingReview.map((r: any) => (
+                      <tr key={r.id}>
+                        <td className="py-2.5 px-3 font-mono-num font-bold">{r.periodId}</td>
+                        <td className="py-2.5 px-3">{new Date(r.startsAt).toLocaleTimeString()}</td>
+                        <td className="py-2.5 px-3">{new Date(r.closesAt).toLocaleTimeString()}</td>
+                        <td className="py-2.5 px-3">{new Date(r.endsAt).toLocaleTimeString()}</td>
+                        <td className="py-2.5 px-3 uppercase font-bold">{r.status}</td>
+                        <td className="py-2.5 px-3 text-rose-600">{r.processingError || '-'}</td>
+                        <td className="py-2.5 px-3 text-right space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenViewRound(r.id)}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                          >
+                            View
+                          </button>
+                          {canMutate && r.status !== 'open' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPublishModalRound(r);
+                                setPublishForm({ resultSource: 'csprng_auto', winningNumber: 0, reason: '', evidence: '' });
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#D92D20] text-white font-bold cursor-pointer"
+                            >
+                              Publish Verified
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Upcoming Scheduled Rounds */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Upcoming Scheduled Rounds ({MODE_LABELS[mode]})</h3>
+              <span className="text-xs text-slate-500">Next 6 intervals</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-500 border-b border-slate-100">
+                    <th className="py-2.5 px-4">Game Type</th>
+                    <th className="py-2.5 px-4">Round Number</th>
+                    <th className="py-2.5 px-4">Start Time</th>
+                    <th className="py-2.5 px-4">Betting Closing</th>
+                    <th className="py-2.5 px-4">Scheduled Result</th>
+                    <th className="py-2.5 px-4">Lifecycle Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {upcoming.map((u: any) => (
+                    <tr key={u.periodId}>
+                      <td className="py-2.5 px-4 font-semibold">{MODE_LABELS[mode]}</td>
+                      <td className="py-2.5 px-4 font-mono-num font-bold text-slate-900">{u.periodId}</td>
+                      <td className="py-2.5 px-4 text-slate-600">{new Date(u.startsAt).toLocaleTimeString()}</td>
+                      <td className="py-2.5 px-4 text-slate-600">{new Date(u.closesAt).toLocaleTimeString()}</td>
+                      <td className="py-2.5 px-4 text-slate-600">{new Date(u.endsAt).toLocaleTimeString()}</td>
+                      <td className="py-2.5 px-4">
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                          {data?.modePaused ? 'Paused' : 'Scheduled'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {subTab === 'history' && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-slate-900">Complete Historical Results ({MODE_LABELS[mode]})</h3>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Search round number..."
+                  className="h-8 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50"
+                />
+              </div>
+              <input
+                type="date"
+                value={from}
+                onChange={(e) => {
+                  setFrom(e.target.value);
+                  setPage(1);
+                }}
+                className="h-8 px-2 rounded-lg border border-slate-200"
+              />
+              <span>–</span>
+              <input
+                type="date"
+                value={to}
+                onChange={(e) => {
+                  setTo(e.target.value);
+                  setPage(1);
+                }}
+                className="h-8 px-2 rounded-lg border border-slate-200"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <th className="py-3 px-4">Round Number</th>
+                  <th className="py-3 px-4">Result Time</th>
+                  <th className="py-3 px-4">Winning Number</th>
+                  <th className="py-3 px-4">Color / Big-Small</th>
+                  <th className="py-3 px-4">Source</th>
+                  <th className="py-3 px-4">Publication</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {historyItems.map((r: any) => {
+                  const disp = classifyDisplay(r.winningNumber);
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 font-mono-num font-bold text-slate-900">{r.periodId}</td>
+                      <td className="py-3 px-4 text-slate-500">
+                        {new Date(r.settledAt || r.endsAt).toLocaleString()}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-bold font-mono-num ${numberDotClass(
+                            r.winningNumber
+                          )}`}
+                        >
+                          {r.winningNumber}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-semibold text-slate-700">
+                        {disp.colors} · {disp.size}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-slate-600">{r.resultSource}</td>
+                      <td className="py-3 px-4">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold uppercase text-[10px]">
+                          {r.publicationStatus}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right space-x-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenViewRound(r.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          View
+                        </button>
+                        {canMutate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCorrectModalRound(r);
+                              setCorrectForm({
+                                newWinningNumber: r.winningNumber ?? 0,
+                                reason: '',
+                                evidence: '',
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            Correct
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {historyItems.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-slate-400">
+                      No published results found.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {pagination && (
+            <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+              <span>
+                Page {pagination.page} of {pagination.totalPages} ({pagination.total} rounds)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={pagination.page <= 1}
+                  onClick={() => setPage(pagination.page - 1)}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={pagination.page >= pagination.totalPages}
+                  onClick={() => setPage(pagination.page + 1)}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === 'audit' && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-slate-100 flex items-center gap-2">
+            <FileSearch className="w-4 h-4 text-[#D92D20]" />
+            <h3 className="text-sm font-bold text-slate-900">Result Management Audit Log ({MODE_LABELS[mode]})</h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <th className="py-2.5 px-4">Timestamp</th>
+                  <th className="py-2.5 px-4">Round</th>
+                  <th className="py-2.5 px-4">Action</th>
+                  <th className="py-2.5 px-4">Outcome Change</th>
+                  <th className="py-2.5 px-4">Admin</th>
+                  <th className="py-2.5 px-4">Reason &amp; Evidence</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {auditLogs.map((l: any) => (
+                  <tr key={l.id}>
+                    <td className="py-2.5 px-4 text-slate-500 whitespace-nowrap">
+                      {new Date(l.createdAt).toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono-num font-bold">{l.periodId}</td>
+                    <td className="py-2.5 px-4 font-mono text-[#D92D20]">{l.action}</td>
+                    <td className="py-2.5 px-4 font-mono-num">
+                      {l.previousNumber !== null ? `#${l.previousNumber} → ` : ''}
+                      {l.newNumber !== null ? `#${l.newNumber}` : '-'}
+                    </td>
+                    <td className="py-2.5 px-4">{l.adminEmail || '-'}</td>
+                    <td className="py-2.5 px-4 text-slate-600">
+                      <div>{l.reason || '-'}</div>
+                      {l.evidence && <div className="text-[11px] text-slate-400">Evidence: {l.evidence}</div>}
+                    </td>
+                  </tr>
+                ))}
+                {auditLogs.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-400">
+                      No audit records recorded for {MODE_LABELS[mode]} yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* View Round Details Modal */}
+      {viewRoundModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Round Details #{viewRoundModal.round.periodId}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setViewRoundModal(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <span className="text-slate-500">Game Type:</span>{' '}
+                <strong>{MODE_LABELS[viewRoundModal.round.mode as WinGoMode]}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Status:</span>{' '}
+                <strong className="uppercase">{viewRoundModal.round.status}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Publication:</span>{' '}
+                <strong className="uppercase">{viewRoundModal.round.publicationStatus}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Official Source:</span>{' '}
+                <strong className="font-mono">{viewRoundModal.round.resultSource}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Winning Number:</span>{' '}
+                <strong>{viewRoundModal.round.winningNumber ?? '-'}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Total Bets / Payout:</span>{' '}
+                <strong>
+                  {viewRoundModal.betStats?.betCount || 0} bets / ${viewRoundModal.betStats?.totalPayout || '0.00'}
+                </strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Review & Publish Verified Result Modal */}
+      {publishModalRound && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Publish Verified Result #{publishModalRound.periodId}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPublishModalRound(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handlePublishSubmit} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Official Result Source</label>
+                <select
+                  value={publishForm.resultSource}
+                  onChange={(e) =>
+                    setPublishForm({ ...publishForm, resultSource: e.target.value as any })
+                  }
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                >
+                  <option value="csprng_auto">Pre-Committed CSPRNG Draw (Auto Verify)</option>
+                  <option value="official_verified">Independent Official Draw (Verified Entry)</option>
+                </select>
+              </div>
+              {publishForm.resultSource === 'official_verified' && (
+                <>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Winning Number (0–9)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={9}
+                      required
+                      value={publishForm.winningNumber}
+                      onChange={(e) =>
+                        setPublishForm({ ...publishForm, winningNumber: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Verification Reason</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={5}
+                      value={publishForm.reason}
+                      onChange={(e) => setPublishForm({ ...publishForm, reason: e.target.value })}
+                      placeholder="e.g. Official draw published after round close"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Verifiable Evidence</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={5}
+                      value={publishForm.evidence}
+                      onChange={(e) => setPublishForm({ ...publishForm, evidence: e.target.value })}
+                      placeholder="Official draw log / reference ID"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                </>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPublishModalRound(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={publishing}
+                  className="px-4 py-2 rounded-xl bg-[#D92D20] text-white font-bold disabled:opacity-60 cursor-pointer"
+                >
+                  {publishing ? 'Publishing...' : 'Publish & Settle'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Audited Correction Modal */}
+      {correctModalRound && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Audited Correction #{correctModalRound.periodId}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCorrectModalRound(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+              Original result (#{correctModalRound.winningNumber}) is preserved in the immutable audit log. Any affected bets and wallet payouts will be reconciled atomically.
+            </p>
+            <form onSubmit={handleCorrectSubmit} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Corrected Winning Number (0–9)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={9}
+                  required
+                  value={correctForm.newWinningNumber}
+                  onChange={(e) =>
+                    setCorrectForm({ ...correctForm, newWinningNumber: Number(e.target.value) })
+                  }
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Correction Reason (min 8 chars)</label>
+                <input
+                  type="text"
+                  required
+                  minLength={8}
+                  value={correctForm.reason}
+                  onChange={(e) => setCorrectForm({ ...correctForm, reason: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Supporting Evidence (min 8 chars)</label>
+                <input
+                  type="text"
+                  required
+                  minLength={8}
+                  value={correctForm.evidence}
+                  onChange={(e) => setCorrectForm({ ...correctForm, evidence: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCorrectModalRound(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={correcting}
+                  className="px-4 py-2 rounded-xl bg-amber-600 text-white font-bold disabled:opacity-60 cursor-pointer"
+                >
+                  {correcting ? 'Reconciling...' : 'Apply Audited Correction'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
