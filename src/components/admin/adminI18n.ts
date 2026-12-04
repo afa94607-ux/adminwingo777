@@ -193,6 +193,22 @@ const EN = {
   nrm_paused: 'Paused',
   nrm_starts_in: 'Starts in',
   nrm_result_in: 'Result in',
+
+  // Demo Next Result Setup
+  demo_setup_title: 'Next Result Setup',
+  demo_setup_badge: 'DEMO · Noncash Test Mode',
+  demo_setup_notice: 'Noncash Demo Simulation Only: Manual number setup applies strictly to isolated DEMO test rounds. Live real-money rounds remain independent CSPRNG draws, and real player wallets/balances are never modified.',
+  demo_select_round: 'Select Upcoming Demo Round',
+  demo_test_number: 'Test Result (0–9)',
+  demo_preview_label: 'Result Preview',
+  demo_save_btn: 'Save Demo Test Configuration',
+  demo_saving: 'Saving...',
+  demo_cancel_btn: 'Cancel',
+  demo_configured_list: 'Configured & Completed Demo Rounds',
+  demo_empty: 'No demo test rounds configured for this game type yet.',
+  demo_status_scheduled: 'Scheduled (DEMO)',
+  demo_status_completed: 'Completed (DEMO)',
+  demo_status_cancelled: 'Cancelled (DEMO)',
 };
 
 const ZH: Record<keyof typeof EN, string> = {
@@ -374,6 +390,21 @@ const ZH: Record<keyof typeof EN, string> = {
   nrm_paused: '已暂停',
   nrm_starts_in: '距离开盘',
   nrm_result_in: '距离开奖',
+
+  demo_setup_title: '下一期测试结果设置',
+  demo_setup_badge: 'DEMO · 仅限非现金演示',
+  demo_setup_notice: '仅限非现金演示模拟：手动设置号码仅作用于隔离的 DEMO 测试期号。真实资金期号始终采用独立 CSPRNG 随机开奖，绝不修改真实玩家钱包或余额。',
+  demo_select_round: '选择即将演示的期号',
+  demo_test_number: '测试开奖号码 (0–9)',
+  demo_preview_label: '结果预览',
+  demo_save_btn: '保存演示测试配置',
+  demo_saving: '保存中...',
+  demo_cancel_btn: '取消配置',
+  demo_configured_list: '已配置与已完成的演示期号',
+  demo_empty: '当前游戏类型暂无演示测试配置。',
+  demo_status_scheduled: '已排期 (DEMO)',
+  demo_status_completed: '已完成 (DEMO)',
+  demo_status_cancelled: '已取消 (DEMO)',
 };
 
 const KM: Record<keyof typeof EN, string> = {
@@ -555,6 +586,21 @@ const KM: Record<keyof typeof EN, string> = {
   nrm_paused: 'បានផ្អាក',
   nrm_starts_in: 'ចាប់ផ្តើមក្នុង',
   nrm_result_in: 'លទ្ធផលក្នុង',
+
+  demo_setup_title: 'ការកំណត់លទ្ធផលបន្ទាប់ (DEMO)',
+  demo_setup_badge: 'DEMO · សាកល្បងមិនប្រើប្រាក់ពិត',
+  demo_setup_notice: 'សម្រាប់តែការសាកល្បង DEMO មិនប្រើប្រាក់ពិត៖ ការជ្រើសរើសលេខដោយដៃអនុវត្តចំពោះជុំសាកល្បង DEMO ប៉ុណ្ណោះ។ ជុំប្រាក់ពិតប្រើការចាប់រង្វាន់ CSPRNG ឯករាជ្យ និងមិនប៉ះពាល់សមតុល្យអ្នកលេងឡើយ។',
+  demo_select_round: 'ជ្រើសរើសជុំ DEMO បន្ទាប់',
+  demo_test_number: 'លេខសាកល្បង (0–9)',
+  demo_preview_label: 'មើលលទ្ធផលជាមុន',
+  demo_save_btn: 'រក្សាទុកការកំណត់ DEMO',
+  demo_saving: 'កំពុងរក្សាទុក...',
+  demo_cancel_btn: 'បោះបង់',
+  demo_configured_list: 'បញ្ជីជុំ DEMO ដែលបានកំណត់ និងបានបញ្ចប់',
+  demo_empty: 'មិនទាន់មានការកំណត់ជុំ DEMO សម្រាប់ប្រភេទហ្គេមនេះទេ។',
+  demo_status_scheduled: 'បានកំណត់ពេល (DEMO)',
+  demo_status_completed: 'បានបញ្ចប់ (DEMO)',
+  demo_status_cancelled: 'បានបោះបង់ (DEMO)',
 };
 
 const DICTS: Record<AdminLang, Record<keyof typeof EN, string>> = {

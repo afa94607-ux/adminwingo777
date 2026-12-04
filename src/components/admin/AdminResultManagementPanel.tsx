@@ -108,6 +108,12 @@ export function AdminResultManagementPanel({
   const [preCommitting, setPreCommitting] = useState(false);
   const cutoffInputRef = React.useRef<HTMLInputElement | null>(null);
 
+  // Next Result Setup (Noncash DEMO Mode) state
+  const [demoPeriodId, setDemoPeriodId] = useState<string>('');
+  const [demoTestNumber, setDemoTestNumber] = useState<number>(1);
+  const [savingDemo, setSavingDemo] = useState(false);
+  const [demoItems, setDemoItems] = useState<any[]>([]);
+
   const loadOverview = useCallback(async () => {
     const targetMode = mode;
     const reqSeq = ++reqSeqRef.current;
@@ -136,6 +142,17 @@ export function AdminResultManagementPanel({
       setData(res);
       const c = res?.ruleset?.config?.cutoffs?.[targetMode];
       if (typeof c === 'number') setCutoffInput(String(c));
+
+      // Load noncash DEMO results for active mode
+      try {
+        const demoRes = await apiFetch<{ items: any[] }>(
+          `/api/admin/result-management/demo-results?mode=${targetMode}`,
+          { cache: 'no-store' }
+        );
+        setDemoItems(demoRes.items || []);
+      } catch {
+        // ignore secondary demo fetch errors
+      }
     } catch (err: any) {
       onNotify(err?.message || 'Unable to load Result Management data.', true);
     } finally {
@@ -305,6 +322,45 @@ export function AdminResultManagementPanel({
       onNotify(err?.message || 'Unable to pre-commit upcoming round.', true);
     } finally {
       setPreCommitting(false);
+    }
+  };
+
+  const selectedDemoRound =
+    upcoming.find((u: any) => u.periodId === demoPeriodId) || upcoming[0] || null;
+  const demoPreview = classifyDisplay(demoTestNumber);
+
+  const handleSaveDemoResult = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate || !selectedDemoRound) return;
+    setSavingDemo(true);
+    try {
+      await apiFetch('/api/admin/result-management/demo-results', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode,
+          periodId: selectedDemoRound.periodId,
+          testNumber: Number(demoTestNumber),
+        }),
+      });
+      onNotify(`Saved DEMO test result #${demoTestNumber} for ${MODE_LABELS[mode]} round #${selectedDemoRound.periodId}.`);
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to save demo configuration.', true);
+    } finally {
+      setSavingDemo(false);
+    }
+  };
+
+  const handleCancelDemoResult = async (id: number) => {
+    if (!canMutate) return;
+    try {
+      await apiFetch(`/api/admin/result-management/demo-results/${id}`, {
+        method: 'DELETE',
+      });
+      onNotify('Cancelled unpublished DEMO test configuration.');
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to cancel demo configuration.', true);
     }
   };
   const liveTiming = computeRoundTiming({
@@ -705,6 +761,192 @@ export function AdminResultManagementPanel({
                   <FileSearch className="w-3.5 h-3.5" />
                   {at(adminLang, 'nrm_view_audit')}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* NEXT RESULT SETUP (NONCASH DEMO MODE ONLY) */}
+          {selectedDemoRound && (
+            <div className="bg-white rounded-2xl border-2 border-dashed border-amber-300 shadow-xs p-5 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-extrabold text-slate-900">
+                      {at(adminLang, 'demo_setup_title')}
+                    </h3>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                      {at(adminLang, 'demo_setup_badge')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-amber-800 mt-1">{at(adminLang, 'demo_setup_notice')}</p>
+                </div>
+              </div>
+
+              {canMutate && (
+                <form onSubmit={handleSaveDemoResult} className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                  <div className="lg:col-span-4">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      {at(adminLang, 'demo_select_round')} ({MODE_LABELS[mode]})
+                    </label>
+                    <select
+                      value={selectedDemoRound.periodId}
+                      onChange={(e) => setDemoPeriodId(e.target.value)}
+                      className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono-num font-bold text-slate-900 focus:outline-none focus:border-amber-500"
+                    >
+                      {upcomingList.map((u: any) => (
+                        <option key={u.periodId} value={u.periodId}>
+                          #{u.periodId} ({new Date(u.resultAt || u.endsAt).toLocaleTimeString()})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-4">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      {at(adminLang, 'demo_test_number')}
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setDemoTestNumber(n)}
+                          className={`w-9 h-9 rounded-xl text-xs font-extrabold font-mono-num border transition cursor-pointer ${
+                            demoTestNumber === n
+                              ? 'bg-[#D92D20] text-white border-[#D92D20] shadow-xs'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <div className="text-xs font-semibold text-slate-700 mb-1.5">
+                      {at(adminLang, 'demo_preview_label')}
+                    </div>
+                    <div className="h-11 px-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-2 text-xs">
+                      <span
+                        className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-extrabold font-mono-num ${numberDotClass(
+                          demoTestNumber
+                        )}`}
+                      >
+                        {demoTestNumber}
+                      </span>
+                      <span className="font-bold text-slate-800 truncate">
+                        {demoPreview.colors} · {demoPreview.size}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <button
+                      type="submit"
+                      disabled={savingDemo}
+                      className="w-full h-11 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs disabled:opacity-60 cursor-pointer"
+                    >
+                      {savingDemo ? at(adminLang, 'demo_saving') : at(adminLang, 'demo_save_btn')}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Configured & Completed Demo Rounds Table */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-800">{at(adminLang, 'demo_configured_list')}</div>
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                        <th className="py-2.5 px-3">Mode</th>
+                        <th className="py-2.5 px-3">Round Number</th>
+                        <th className="py-2.5 px-3">Result Time</th>
+                        <th className="py-2.5 px-3">DEMO Result</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {demoItems.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-6 text-center text-slate-400">
+                            {at(adminLang, 'demo_empty')}
+                          </td>
+                        </tr>
+                      )}
+                      {demoItems.map((d) => {
+                        const remSec =
+                          d.status === 'scheduled'
+                            ? Math.max(0, Math.ceil((Date.parse(d.endsAt) - estServerNowMs) / 1000))
+                            : 0;
+                        const disp = classifyDisplay(d.testNumber);
+                        return (
+                          <tr key={d.id}>
+                            <td className="py-2.5 px-3 font-semibold">{MODE_LABELS[d.mode as WinGoMode]}</td>
+                            <td className="py-2.5 px-3 font-mono-num font-bold">
+                              #{d.periodId}{' '}
+                              <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                DEMO
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600">
+                              {new Date(d.endsAt).toLocaleString()}
+                              {d.status === 'scheduled' && (
+                                <span className="ml-2 font-mono-num font-bold text-[#D92D20]">
+                                  ({remSec}s)
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="inline-flex items-center gap-2">
+                                <span
+                                  className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-extrabold font-mono-num ${numberDotClass(
+                                    d.testNumber
+                                  )}`}
+                                >
+                                  {d.testNumber}
+                                </span>
+                                <span className="font-semibold text-slate-700">
+                                  {disp.colors} · {disp.size}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                                  d.status === 'completed'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : d.status === 'scheduled'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                }`}
+                              >
+                                {d.status === 'completed'
+                                  ? at(adminLang, 'demo_status_completed')
+                                  : d.status === 'scheduled'
+                                  ? at(adminLang, 'demo_status_scheduled')
+                                  : at(adminLang, 'demo_status_cancelled')}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              {canMutate && d.status === 'scheduled' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelDemoResult(d.id)}
+                                  className="px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
+                                >
+                                  {at(adminLang, 'demo_cancel_btn')}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}

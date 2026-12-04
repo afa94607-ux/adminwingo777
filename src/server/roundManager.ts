@@ -474,6 +474,25 @@ export async function publishVerifiedRoundResult(params: {
     let updatedHash = round.serverSeedHash;
 
     if (params.resultSource === 'official_verified') {
+      if (process.env.ALLOW_LIVE_MANUAL_RESULT_OVERRIDE !== 'true') {
+        throw Object.assign(
+          new Error(
+            'Manual result overrides are disabled for live real-money rounds. Use CSPRNG verification for live rounds or Next Result Setup for noncash demo rounds.'
+          ),
+          { statusCode: 403 }
+        );
+      }
+      const existingBets = await tx
+        .select({ id: bets.id })
+        .from(bets)
+        .where(eq(bets.roundId, round.id))
+        .limit(1);
+      if (existingBets.length > 0) {
+        throw Object.assign(
+          new Error('Manual result selection is permanently blocked for rounds with accepted real wagers.'),
+          { statusCode: 403 }
+        );
+      }
       if (
         typeof params.winningNumber !== 'number' ||
         !Number.isInteger(params.winningNumber) ||

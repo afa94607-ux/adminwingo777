@@ -425,6 +425,25 @@ export const resultAuditLogs = pgTable('result_audit_logs', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const demoNextResults = pgTable('demo_next_results', {
+  id: serial('id').primaryKey(),
+  mode: text('mode').notNull(),
+  periodId: text('period_id').notNull(),
+  testNumber: integer('test_number').notNull(),
+  colorsJson: jsonb('colors_json').notNull(),
+  size: text('size').notNull(),
+  status: text('status').notNull().default('scheduled'),
+  isDemo: boolean('is_demo').notNull().default(true),
+  startsAt: timestamp('starts_at').notNull(),
+  closesAt: timestamp('closes_at').notNull(),
+  endsAt: timestamp('ends_at').notNull(),
+  configuredByAdminId: integer('configured_by_admin_id').references(() => users.id),
+  configuredByEmail: text('configured_by_email'),
+  publishedAt: timestamp('published_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   wallet: one(wallets, { fields: [users.id], references: [wallets.userId] }),
   bets: many(bets),

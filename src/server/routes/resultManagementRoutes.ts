@@ -4,6 +4,7 @@ import { and, desc, eq, gte, ilike, lte, ne, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   bets,
+  demoNextResults,
   gameRounds,
   gameRulesets,
   platformSettings,
@@ -22,7 +23,7 @@ import {
   publishVerifiedRoundResult,
   settleDueRounds,
 } from '../roundManager.ts';
-import { WINGO_MODES, type WinGoMode } from '../rules.ts';
+import { WINGO_MODES, classifyNumber, type WinGoMode } from '../rules.ts';
 
 export const resultManagementRouter = Router();
 
@@ -428,6 +429,197 @@ resultManagementRouter.put(
     } catch (error) {
       console.error('Schedule config update error:', error);
       return res.status(500).json({ error: 'Unable to update schedule configuration.' });
+    }
+  }
+);
+
+// =========================================================================
+// DEMO / NONCASH NEXT RESULT SETUP (ISOLATED FROM REAL-MONEY ROUNDS/WALLETS)
+// =========================================================================
+resultManagementRouter.get('/demo-results', async (req, res) => {
+  const modeParam = String(req.query.mode || '1m') as WinGoMode;
+  const safeMode: WinGoMode = WINGO_MODES[modeParam] ? modeParam : '1m';
+  const now = new Date();
+
+  try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+
+    // Automatically mark scheduled demo rounds as completed once their scheduled resultAt passes
+    await db
+      .update(demoNextResults)
+      .set({
+        status: 'completed',
+        publishedAt: sql`COALESCE(${demoNextResults.publishedAt}, ${demoNextResults.endsAt})`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(demoNextResults.mode, safeMode),
+          eq(demoNextResults.status, 'scheduled'),
+          lte(demoNextResults.endsAt, now)
+        )
+      );
+
+    const items = await db
+      .select()
+      .from(demoNextResults)
+      .where(eq(demoNextResults.mode, safeMode))
+      .orderBy(desc(demoNextResults.endsAt))
+      .limit(50);
+
+    return res.json({
+      isDemo: true,
+      noncashOnly: true,
+      mode: safeMode,
+      serverNow: now.getTime(),
+      items,
+    });
+  } catch (error) {
+    console.error('Demo next results list error:', error);
+    return res.status(500).json({ error: 'Unable to load demo result setup.' });
+  }
+});
+
+resultManagementRouter.post(
+  '/demo-results',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      mode: z.enum(['30s', '1m', '3m', '5m']),
+      periodId: z.string().trim().min(8).max(32),
+      testNumber: z.number().int().min(0).max(9),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid demo result setup payload.' });
+    }
+
+    const { mode, periodId, testNumber } = parsed.data;
+    const nowMs = Date.now();
+
+    try {
+      const [upcoming, ruleset] = await Promise.all([
+        getUpcomingRoundsPreview(mode, 10, nowMs),
+        getActiveRuleset(),
+      ]);
+      const match = upcoming.find((u) => u.periodId === periodId);
+      if (!match) {
+        return res.status(400).json({
+          error: 'Demo results can only be configured for upcoming scheduled rounds before they finish.',
+        });
+      }
+
+      const classified = classifyNumber(testNumber, ruleset.config);
+
+      const [existing] = await db
+        .select()
+        .from(demoNextResults)
+        .where(
+          and(
+            eq(demoNextResults.mode, mode),
+            eq(demoNextResults.periodId, periodId),
+            eq(demoNextResults.status, 'scheduled')
+          )
+        )
+        .limit(1);
+
+      let saved;
+      if (existing) {
+        const [updated] = await db
+          .update(demoNextResults)
+          .set({
+            testNumber,
+            colorsJson: classified.colors,
+            size: classified.size,
+            configuredByAdminId: req.authUser!.id,
+            configuredByEmail: req.authUser!.email || req.authUser!.username || null,
+            updatedAt: new Date(),
+          })
+          .where(eq(demoNextResults.id, existing.id))
+          .returning();
+        saved = updated;
+      } else {
+        const [created] = await db
+          .insert(demoNextResults)
+          .values({
+            mode,
+            periodId,
+            testNumber,
+            colorsJson: classified.colors,
+            size: classified.size,
+            status: 'scheduled',
+            isDemo: true,
+            startsAt: new Date(match.startAt),
+            closesAt: new Date(match.bettingClosesAt),
+            endsAt: new Date(match.resultAt),
+            configuredByAdminId: req.authUser!.id,
+            configuredByEmail: req.authUser!.email || req.authUser!.username || null,
+          })
+          .returning();
+        saved = created;
+      }
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.username,
+        action: 'admin.demo_result_configured',
+        entityType: 'demo_next_result',
+        entityId: periodId,
+        details: { mode, testNumber, colors: classified.colors, size: classified.size, isDemo: true },
+        ipAddress: getClientIp(req) || undefined,
+      });
+
+      return res.status(201).json({ isDemo: true, item: saved });
+    } catch (error) {
+      console.error('Demo next result save error:', error);
+      return res.status(500).json({ error: 'Unable to save demo result configuration.' });
+    }
+  }
+);
+
+resultManagementRouter.delete(
+  '/demo-results/:id',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ error: 'Invalid demo result ID.' });
+    }
+
+    try {
+      const [existing] = await db
+        .select()
+        .from(demoNextResults)
+        .where(eq(demoNextResults.id, id))
+        .limit(1);
+
+      if (!existing) {
+        return res.status(404).json({ error: 'Demo configuration not found.' });
+      }
+      if (existing.status !== 'scheduled') {
+        return res.status(400).json({ error: 'Only unpublished scheduled demo configurations can be cancelled.' });
+      }
+
+      const [cancelled] = await db
+        .update(demoNextResults)
+        .set({ status: 'cancelled', updatedAt: new Date() })
+        .where(eq(demoNextResults.id, id))
+        .returning();
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.username,
+        action: 'admin.demo_result_cancelled',
+        entityType: 'demo_next_result',
+        entityId: existing.periodId,
+        details: { mode: existing.mode, testNumber: existing.testNumber, isDemo: true },
+        ipAddress: getClientIp(req) || undefined,
+      });
+
+      return res.json({ item: cancelled });
+    } catch (error) {
+      console.error('Demo next result cancel error:', error);
+      return res.status(500).json({ error: 'Unable to cancel demo result configuration.' });
     }
   }
 );
