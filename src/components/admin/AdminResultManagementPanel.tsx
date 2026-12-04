@@ -103,6 +103,7 @@ export function AdminResultManagementPanel({
   const [correcting, setCorrecting] = useState(false);
 
   // Next Result Management state
+  const [opMode, setOpMode] = useState<'live' | 'demo'>('live');
   const [selectedUpcomingPeriodId, setSelectedUpcomingPeriodId] = useState<string>('');
   const [commitmentModalRound, setCommitmentModalRound] = useState<any>(null);
   const [preCommitting, setPreCommitting] = useState(false);
@@ -583,8 +584,39 @@ export function AdminResultManagementPanel({
             </div>
           </div>
 
-          {/* NEXT RESULT MANAGEMENT CARD */}
-          {selectedUpcoming && (
+          {/* OPERATING MODE SWITCHER: A. LIVE RESULT MANAGEMENT | B. DEMO RESULT SETUP */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setOpMode('live')}
+                className={`px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  opMode === 'live'
+                    ? 'bg-[#D92D20] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {at(adminLang, 'op_mode_live')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpMode('demo')}
+                className={`px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  opMode === 'demo'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                }`}
+              >
+                {at(adminLang, 'op_mode_demo')}
+              </button>
+            </div>
+            <div className="text-xs text-slate-500 font-medium">
+              {opMode === 'live' ? at(adminLang, 'op_mode_live_desc') : at(adminLang, 'demo_setup_badge')}
+            </div>
+          </div>
+
+          {/* A. LIVE RESULT MANAGEMENT CARD */}
+          {opMode === 'live' && selectedUpcoming && (
             <div className="bg-white rounded-2xl border border-orange-200/90 shadow-xs p-5 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
@@ -765,8 +797,8 @@ export function AdminResultManagementPanel({
             </div>
           )}
 
-          {/* NEXT RESULT SETUP (NONCASH DEMO MODE ONLY) */}
-          {selectedDemoRound && (
+          {/* B. DEMO RESULT SETUP (NONCASH DEMO MODE ONLY) */}
+          {opMode === 'demo' && selectedDemoRound && (
             <div className="bg-white rounded-2xl border-2 border-dashed border-amber-300 shadow-xs p-5 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>

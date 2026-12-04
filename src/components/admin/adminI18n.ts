@@ -209,6 +209,9 @@ const EN = {
   demo_status_scheduled: 'Scheduled (DEMO)',
   demo_status_completed: 'Completed (DEMO)',
   demo_status_cancelled: 'Cancelled (DEMO)',
+  op_mode_live: 'A. LIVE RESULT MANAGEMENT',
+  op_mode_demo: 'B. DEMO RESULT SETUP',
+  op_mode_live_desc: 'Real production rounds: pre-commit fairness hashes before betting opens, verify independent CSPRNG outcomes after close, and publish official results.',
 };
 
 const ZH: Record<keyof typeof EN, string> = {
@@ -405,6 +408,9 @@ const ZH: Record<keyof typeof EN, string> = {
   demo_status_scheduled: '已排期 (DEMO)',
   demo_status_completed: '已完成 (DEMO)',
   demo_status_cancelled: '已取消 (DEMO)',
+  op_mode_live: 'A. 实盘开奖管理 (LIVE)',
+  op_mode_demo: 'B. 演示结果设置 (DEMO)',
+  op_mode_live_desc: '真实生产期号：开盘前预提交公平性哈希，封盘后审核并发布独立 CSPRNG 官方开奖结果。',
 };
 
 const KM: Record<keyof typeof EN, string> = {
@@ -601,6 +607,9 @@ const KM: Record<keyof typeof EN, string> = {
   demo_status_scheduled: 'បានកំណត់ពេល (DEMO)',
   demo_status_completed: 'បានបញ្ចប់ (DEMO)',
   demo_status_cancelled: 'បានបោះបង់ (DEMO)',
+  op_mode_live: 'A. ការគ្រប់គ្រងលទ្ធផលផ្ទាល់ (LIVE)',
+  op_mode_demo: 'B. ការកំណត់លទ្ធផល DEMO',
+  op_mode_live_desc: 'ជុំផលិតកម្មពិតប្រាកដ៖ ប្តេជ្ញាភាពយុត្តិធម៌មុនបើកភ្នាល់ ផ្ទៀងផ្ទាត់លទ្ធផល CSPRNG ឯករាជ្យក្រោយបិទភ្នាល់ និងផ្សព្វផ្ទាត់លទ្ធផលផ្លូវការ។',
 };
 
 const DICTS: Record<AdminLang, Record<keyof typeof EN, string>> = {
