@@ -45,6 +45,7 @@ resultManagementRouter.get('/overview', async (req, res) => {
   const pageSize = Math.min(50, Math.max(5, parseInt(String(req.query.pageSize || '20'), 10) || 20));
 
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     await settleDueRounds();
     const [liveState, pausedModes, upcomingRounds, ruleset] = await Promise.all([
       getLiveModeState(safeMode),
@@ -107,6 +108,7 @@ resultManagementRouter.get('/overview', async (req, res) => {
       modePaused: liveState.modePaused,
       pausedModes,
       serverTimeMs: liveState.serverTimeMs,
+      serverNow: liveState.serverNow,
       ruleset,
       currentRound: liveState.currentRound,
       upcomingRounds,

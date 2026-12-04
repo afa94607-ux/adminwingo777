@@ -46,6 +46,7 @@ gameRouter.get('/state/:mode', async (req, res) => {
   }
 
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const state = await getLiveModeState(mode);
     return res.json(state);
   } catch (error) {

@@ -17,6 +17,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { computeRoundTiming, createClockAnchor, type ServerClockAnchor } from '../../lib/syncClock';
 
 type WinGoMode = '30s' | '1m' | '3m' | '5m';
 
@@ -64,6 +65,11 @@ export function AdminResultManagementPanel({
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
+  const [clockAnchor, setClockAnchor] = useState<ServerClockAnchor | null>(null);
+  const [perfTickMs, setPerfTickMs] = useState(() => performance.now());
+  const reqSeqRef = React.useRef(0);
+  const activeModeRef = React.useRef<WinGoMode>('1m');
+  activeModeRef.current = mode;
 
   // Schedule cutoff editor
   const [cutoffInput, setCutoffInput] = useState('5');
@@ -89,19 +95,32 @@ export function AdminResultManagementPanel({
   const [correcting, setCorrecting] = useState(false);
 
   const loadOverview = useCallback(async () => {
+    const targetMode = mode;
+    const reqSeq = ++reqSeqRef.current;
+    const t0 = performance.now();
     setLoading(true);
     try {
       const params = new URLSearchParams({
-        mode,
+        mode: targetMode,
         page: String(page),
         pageSize: '15',
       });
       if (search.trim()) params.set('search', search.trim());
       if (from) params.set('from', from);
       if (to) params.set('to', to);
-      const res = await apiFetch<any>(`/api/admin/result-management/overview?${params.toString()}`);
+      const res = await apiFetch<any>(`/api/admin/result-management/overview?${params.toString()}`, {
+        cache: 'no-store',
+      });
+      const t1 = performance.now();
+      if (reqSeq !== reqSeqRef.current || activeModeRef.current !== targetMode) {
+        return;
+      }
+      if (typeof res?.serverTimeMs === 'number') {
+        setClockAnchor(createClockAnchor(res.serverTimeMs, t0, t1));
+        setPerfTickMs(t1);
+      }
       setData(res);
-      const c = res?.ruleset?.config?.cutoffs?.[mode];
+      const c = res?.ruleset?.config?.cutoffs?.[targetMode];
       if (typeof c === 'number') setCutoffInput(String(c));
     } catch (err: any) {
       onNotify(err?.message || 'Unable to load Result Management data.', true);
@@ -109,6 +128,24 @@ export function AdminResultManagementPanel({
       setLoading(false);
     }
   }, [mode, page, search, from, to, onNotify]);
+
+  useEffect(() => {
+    const id = setInterval(() => setPerfTickMs(performance.now()), 200);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') loadOverview().catch(() => {});
+    };
+    const onOnline = () => loadOverview().catch(() => {});
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [loadOverview]);
 
   useEffect(() => {
     loadOverview();
@@ -216,6 +253,26 @@ export function AdminResultManagementPanel({
   };
 
   const cur = data?.currentRound;
+  const liveTiming = computeRoundTiming({
+    anchor: clockAnchor,
+    bettingClosesAtIso: cur?.bettingClosesAt || cur?.closesAt,
+    resultAtIso: cur?.resultAt || cur?.endsAt,
+    roundStatus: cur?.roundStatus || cur?.status,
+    modePaused: data?.modePaused,
+    perfNowMs: perfTickMs,
+  });
+  const liveRemainingSec = cur ? liveTiming.remainingSeconds : 0;
+  const liveCutoffSec = cur ? liveTiming.cutoffRemainingSeconds : 0;
+  const liveBettingOpen = cur ? liveTiming.bettingOpen : false;
+
+  useEffect(() => {
+    if (cur && liveRemainingSec === 0) {
+      const timer = setTimeout(() => {
+        loadOverview().catch(() => {});
+      }, 450);
+      return () => clearTimeout(timer);
+    }
+  }, [cur, liveRemainingSec, loadOverview]);
   const upcoming = data?.upcomingRounds || [];
   const pendingReview = data?.pendingReviewRounds || [];
   const historyItems = data?.history?.items || [];
@@ -310,12 +367,12 @@ export function AdminResultManagementPanel({
                 {cur && (
                   <span
                     className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase border ${
-                      cur.bettingOpen
+                      liveBettingOpen
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         : 'bg-amber-50 text-amber-700 border-amber-200'
                     }`}
                   >
-                    {cur.bettingOpen ? 'Betting Open' : 'Betting Closed'}
+                    {liveBettingOpen ? 'Betting Open' : 'Betting Closed'}
                   </span>
                 )}
               </div>
@@ -326,16 +383,16 @@ export function AdminResultManagementPanel({
                     <div className="text-slate-500">Round Number</div>
                     <div className="font-mono-num font-bold text-slate-900 mt-1">{cur.periodId}</div>
                   </div>
-                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200/70">
-                    <div className="text-rose-600">Countdown</div>
-                    <div className="text-lg font-mono-num font-extrabold text-[#D92D20] mt-0.5">
-                      {String(cur.remainingSeconds ?? 0).padStart(2, '0')}s
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200/70">
+                    <div className="text-amber-700">Betting Closes In</div>
+                    <div className="text-lg font-mono-num font-extrabold text-amber-700 mt-0.5">
+                      {String(liveCutoffSec).padStart(2, '0')}s
                     </div>
                   </div>
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
-                    <div className="text-slate-500">Closing Time</div>
-                    <div className="font-mono-num font-semibold text-slate-800 mt-1">
-                      {new Date(cur.closesAt).toLocaleTimeString()}
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200/70">
+                    <div className="text-rose-600">Result Countdown</div>
+                    <div className="text-lg font-mono-num font-extrabold text-[#D92D20] mt-0.5">
+                      {String(liveRemainingSec).padStart(2, '0')}s
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
@@ -363,7 +420,7 @@ export function AdminResultManagementPanel({
                     </button>
                     <button
                       type="button"
-                      disabled={cur.bettingOpen}
+                      disabled={liveBettingOpen}
                       onClick={() => {
                         setPublishModalRound(cur);
                         setPublishForm({ resultSource: 'csprng_auto', winningNumber: 0, reason: '', evidence: '' });

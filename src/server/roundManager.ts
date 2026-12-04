@@ -688,10 +688,14 @@ export async function getLiveModeState(mode: WinGoMode) {
   const cutoffRemainingMs = Math.max(0, activeRound.closesAt.getTime() - nowMs);
   const bettingOpen =
     !modePaused && nowMs < activeRound.closesAt.getTime() && activeRound.status === 'open';
+  const roundStatus = bettingOpen ? 'open' : 'closed';
 
   return {
     serverTimeMs: nowMs,
+    serverNow: nowMs,
+    serverNowIso: new Date(nowMs).toISOString(),
     mode,
+    gameType: mode,
     modePaused,
     modeConfig: WINGO_MODES[mode],
     ruleset: {
@@ -701,11 +705,19 @@ export async function getLiveModeState(mode: WinGoMode) {
     },
     currentRound: {
       id: activeRound.id,
+      gameType: mode,
+      roundId: activeRound.periodId,
       periodId: activeRound.periodId,
-      status: bettingOpen ? 'open' : 'closed',
+      status: roundStatus,
+      roundStatus,
+      resultStatus: activeRound.publicationStatus || 'scheduled',
       startsAt: activeRound.startsAt.toISOString(),
+      startAt: activeRound.startsAt.toISOString(),
       closesAt: activeRound.closesAt.toISOString(),
+      bettingClosesAt: activeRound.closesAt.toISOString(),
       endsAt: activeRound.endsAt.toISOString(),
+      resultAt: activeRound.endsAt.toISOString(),
+      serverNow: nowMs,
       remainingSeconds: Math.ceil(remainingMs / 1000),
       cutoffRemainingSeconds: Math.ceil(cutoffRemainingMs / 1000),
       bettingOpen,
