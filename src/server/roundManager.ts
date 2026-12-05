@@ -215,18 +215,24 @@ export async function settleRoundById(roundId: number) {
       return round;
     }
 
-    // Retrieve committed seed or generate fresh CSPRNG seed if process restarted mid-round
-    let revealSeed = pendingSeedStore.get(round.periodId);
+    const isPreVerified = round.publicationStatus === 'verified' && round.winningNumber !== null;
+    let winningNumber: number;
+    let revealSeed: string | null = pendingSeedStore.get(round.periodId) ?? null;
     let updatedHash = round.serverSeedHash;
-    if (!revealSeed) {
-      const fresh = generateSeedCommitment();
-      revealSeed = fresh.seed;
-      updatedHash = fresh.hash;
-    } else {
-      pendingSeedStore.delete(round.periodId);
-    }
 
-    const winningNumber = deriveWinningNumber(revealSeed, round.periodId);
+    if (isPreVerified) {
+      winningNumber = round.winningNumber!;
+      pendingSeedStore.delete(round.periodId);
+    } else {
+      if (!revealSeed) {
+        const fresh = generateSeedCommitment();
+        revealSeed = fresh.seed;
+        updatedHash = fresh.hash;
+      } else {
+        pendingSeedStore.delete(round.periodId);
+      }
+      winningNumber = deriveWinningNumber(revealSeed, round.periodId);
+    }
     const classified = classifyNumber(winningNumber, ruleset.config);
 
     // Fetch all pending bets for this round
@@ -312,13 +318,27 @@ export async function settleRoundById(roundId: number) {
         settledAt: settledNow,
         totalWagered: formatMoney(totalWagered),
         totalPayout: formatMoney(totalPayout),
-        resultSource: 'csprng_auto',
+        resultSource: isPreVerified ? round.resultSource : 'csprng_auto',
         publicationStatus: 'published',
         publishedAt: settledNow,
         processingError: null,
       })
       .where(eq(gameRounds.id, round.id))
       .returning();
+
+    if (isPreVerified) {
+      await tx.insert(resultAuditLogs).values({
+        roundId: round.id,
+        periodId: round.periodId,
+        mode: round.mode,
+        action: 'result.published',
+        newNumber: winningNumber,
+        resultSource: round.resultSource,
+        reason: 'Scheduled publication of verified official result',
+        evidence: 'Auto-published at scheduled resultAt',
+        adminUserId: round.verifiedByUserId ?? null,
+      });
+    }
 
     return settledRound;
   });
@@ -433,10 +453,98 @@ export async function preCommitUpcomingRound(params: {
   return round;
 }
 
+export async function verifyOfficialRoundResult(params: {
+  roundId: number;
+  winningNumber: number;
+  officialSource: string;
+  reason: string;
+  evidence: string;
+  adminUserId: number;
+  adminEmail: string | null;
+  ipAddress: string | null;
+}) {
+  if (!Number.isInteger(params.winningNumber) || params.winningNumber < 0 || params.winningNumber > 9) {
+    throw Object.assign(new Error('Winning number must be an integer between 0 and 9.'), { statusCode: 400 });
+  }
+  if (params.officialSource.trim().length < 4 || params.evidence.trim().length < 8 || params.reason.trim().length < 5) {
+    throw Object.assign(
+      new Error('Official result source (min 4 chars), evidence (min 8 chars), and reason (min 5 chars) are required.'),
+      { statusCode: 400 }
+    );
+  }
+
+  const ruleset = await getActiveRuleset();
+
+  return db.transaction(async (tx) => {
+    const [round] = await tx
+      .select()
+      .from(gameRounds)
+      .where(eq(gameRounds.id, params.roundId))
+      .for('update')
+      .limit(1);
+
+    if (!round) {
+      throw Object.assign(new Error('Round not found.'), { statusCode: 404 });
+    }
+    if (round.status === 'settled') {
+      throw Object.assign(new Error('This round is already settled and published.'), { statusCode: 409 });
+    }
+    if (round.publicationStatus === 'verified') {
+      throw Object.assign(new Error('This round already has a verified official result locked for publication.'), {
+        statusCode: 409,
+      });
+    }
+    const now = new Date();
+    if (round.status === 'open' && now.getTime() < round.closesAt.getTime()) {
+      throw Object.assign(
+        new Error('Betting is still open. Official results can only be entered after betting closes.'),
+        { statusCode: 400 }
+      );
+    }
+
+    const classified = classifyNumber(params.winningNumber, ruleset.config);
+    pendingSeedStore.delete(round.periodId);
+
+    const [verifiedRound] = await tx
+      .update(gameRounds)
+      .set({
+        status: 'closed',
+        winningNumber: params.winningNumber,
+        winningColors: classified.colors,
+        winningSize: classified.size,
+        resultSource: params.officialSource.trim(),
+        publicationStatus: 'verified',
+        verifiedByUserId: params.adminUserId,
+        verifiedAt: now,
+        processingError: null,
+      })
+      .where(eq(gameRounds.id, round.id))
+      .returning();
+
+    await tx.insert(resultAuditLogs).values({
+      roundId: round.id,
+      periodId: round.periodId,
+      mode: round.mode,
+      action: 'result.verified',
+      previousNumber: round.winningNumber ?? null,
+      newNumber: params.winningNumber,
+      resultSource: params.officialSource.trim(),
+      reason: params.reason.trim(),
+      evidence: params.evidence.trim(),
+      adminUserId: params.adminUserId,
+      adminEmail: params.adminEmail,
+      ipAddress: params.ipAddress,
+    });
+
+    return verifiedRound;
+  });
+}
+
 export async function publishVerifiedRoundResult(params: {
   roundId: number;
   winningNumber?: number;
   resultSource: 'csprng_auto' | 'official_verified';
+  officialSource?: string;
   reason?: string;
   evidence?: string;
   adminUserId: number;
@@ -472,27 +580,19 @@ export async function publishVerifiedRoundResult(params: {
     let winningNumber: number;
     let revealSeed = pendingSeedStore.get(round.periodId);
     let updatedHash = round.serverSeedHash;
+    let finalResultSource: string = params.resultSource;
 
-    if (params.resultSource === 'official_verified') {
-      if (process.env.ALLOW_LIVE_MANUAL_RESULT_OVERRIDE !== 'true') {
+    if (round.publicationStatus === 'verified' && round.winningNumber !== null) {
+      if (now.getTime() < round.endsAt.getTime()) {
         throw Object.assign(
-          new Error(
-            'Manual result overrides are disabled for live real-money rounds. Use CSPRNG verification for live rounds or Next Result Setup for noncash demo rounds.'
-          ),
-          { statusCode: 403 }
+          new Error('Verified result is locked and scheduled for publication at the round result time.'),
+          { statusCode: 400 }
         );
       }
-      const existingBets = await tx
-        .select({ id: bets.id })
-        .from(bets)
-        .where(eq(bets.roundId, round.id))
-        .limit(1);
-      if (existingBets.length > 0) {
-        throw Object.assign(
-          new Error('Manual result selection is permanently blocked for rounds with accepted real wagers.'),
-          { statusCode: 403 }
-        );
-      }
+      winningNumber = round.winningNumber;
+      finalResultSource = round.resultSource;
+      pendingSeedStore.delete(round.periodId);
+    } else if (params.resultSource === 'official_verified') {
       if (
         typeof params.winningNumber !== 'number' ||
         !Number.isInteger(params.winningNumber) ||
@@ -501,13 +601,20 @@ export async function publishVerifiedRoundResult(params: {
       ) {
         throw Object.assign(new Error('Winning number must be an integer between 0 and 9.'), { statusCode: 400 });
       }
-      if (!params.reason || params.reason.trim().length < 5 || !params.evidence || params.evidence.trim().length < 5) {
+      if (!params.reason || params.reason.trim().length < 5 || !params.evidence || params.evidence.trim().length < 8) {
         throw Object.assign(
-          new Error('Official verified publication requires both a reason and verifiable evidence (min 5 characters each).'),
+          new Error('Official verified publication requires both a reason (min 5 chars) and verifiable evidence (min 8 chars).'),
+          { statusCode: 400 }
+        );
+      }
+      if (now.getTime() < round.endsAt.getTime()) {
+        throw Object.assign(
+          new Error('Use Submit for Verification before the scheduled result time; publication occurs at resultAt.'),
           { statusCode: 400 }
         );
       }
       winningNumber = params.winningNumber;
+      finalResultSource = params.officialSource?.trim() || 'official_verified';
       pendingSeedStore.delete(round.periodId);
     } else {
       if (!revealSeed) {
@@ -599,10 +706,10 @@ export async function publishVerifiedRoundResult(params: {
         settledAt: now,
         totalWagered: formatMoney(totalWagered),
         totalPayout: formatMoney(totalPayout),
-        resultSource: params.resultSource,
+        resultSource: finalResultSource,
         publicationStatus: 'published',
-        verifiedByUserId: params.adminUserId,
-        verifiedAt: now,
+        verifiedByUserId: round.verifiedByUserId ?? params.adminUserId,
+        verifiedAt: round.verifiedAt ?? now,
         publishedByUserId: params.adminUserId,
         publishedAt: now,
         processingError: null,
@@ -617,7 +724,7 @@ export async function publishVerifiedRoundResult(params: {
       action: 'result.published',
       previousNumber: round.winningNumber ?? null,
       newNumber: winningNumber,
-      resultSource: params.resultSource,
+      resultSource: finalResultSource,
       reason: params.reason?.trim() || 'Verified & published by administrator',
       evidence: params.evidence?.trim() || 'Pre-committed CSPRNG verification',
       adminUserId: params.adminUserId,

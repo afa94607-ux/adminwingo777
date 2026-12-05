@@ -212,6 +212,20 @@ const EN = {
   op_mode_live: 'A. LIVE RESULT MANAGEMENT',
   op_mode_demo: 'B. DEMO RESULT SETUP',
   op_mode_live_desc: 'Real production rounds: pre-commit fairness hashes before betting opens, verify independent CSPRNG outcomes after close, and publish official results.',
+  live_entry_title: 'Live Official Result Entry & Verification',
+  live_entry_subtitle: 'Enter an independently established, verifiable official result ONLY after betting closes. Submit for verification locks the outcome; publication & settlement occur at scheduled result time.',
+  live_official_round: 'Official Round Number',
+  live_winning_num: 'Official Winning Number (0–9)',
+  live_source: 'Official Result Source',
+  live_evidence: 'Verifiable Evidence / Draw Reference (min 8 chars)',
+  live_reason: 'Verification Reason (min 5 chars)',
+  live_verify_status: 'Verification Status',
+  live_submit_verify: 'Submit for Verification',
+  live_submitting: 'Verifying...',
+  live_publish_btn: 'Publish Verified Result',
+  live_status_open: 'Betting Open (Locked until close)',
+  live_status_ready: 'Betting Closed · Ready for Verification',
+  live_status_verified: 'Verified & Locked for Publication',
 };
 
 const ZH: Record<keyof typeof EN, string> = {
@@ -411,6 +425,20 @@ const ZH: Record<keyof typeof EN, string> = {
   op_mode_live: 'A. 实盘开奖管理 (LIVE)',
   op_mode_demo: 'B. 演示结果设置 (DEMO)',
   op_mode_live_desc: '真实生产期号：开盘前预提交公平性哈希，封盘后审核并发布独立 CSPRNG 官方开奖结果。',
+  live_entry_title: '实盘官方开奖结果录入与核验',
+  live_entry_subtitle: '仅允许在封盘后录入经独立核验的官方开奖结果。提交核验后结果即锁定，到达预定开奖时间后统一发布并结算。',
+  live_official_round: '官方期号',
+  live_winning_num: '官方中奖号码 (0–9)',
+  live_source: '官方结果来源',
+  live_evidence: '可核验证据 / 开奖凭证 (至少8字)',
+  live_reason: '核验说明 (至少5字)',
+  live_verify_status: '核验状态',
+  live_submit_verify: '提交核验',
+  live_submitting: '正在核验...',
+  live_publish_btn: '发布已核验结果',
+  live_status_open: '投注中（封盘后才可核验）',
+  live_status_ready: '已封盘 · 可提交核验',
+  live_status_verified: '已核验锁定 · 待发布',
 };
 
 const KM: Record<keyof typeof EN, string> = {
@@ -610,6 +638,20 @@ const KM: Record<keyof typeof EN, string> = {
   op_mode_live: 'A. ការគ្រប់គ្រងលទ្ធផលផ្ទាល់ (LIVE)',
   op_mode_demo: 'B. ការកំណត់លទ្ធផល DEMO',
   op_mode_live_desc: 'ជុំផលិតកម្មពិតប្រាកដ៖ ប្តេជ្ញាភាពយុត្តិធម៌មុនបើកភ្នាល់ ផ្ទៀងផ្ទាត់លទ្ធផល CSPRNG ឯករាជ្យក្រោយបិទភ្នាល់ និងផ្សព្វផ្ទាត់លទ្ធផលផ្លូវការ។',
+  live_entry_title: 'ការបញ្ចូល និងផ្ទៀងផ្ទាត់លទ្ធផលផ្លូវការផ្ទាល់',
+  live_entry_subtitle: 'អាចបញ្ចូលលទ្ធផលផ្លូវការដែលផ្ទៀងផ្ទាត់បានតែបន្ទាប់ពីបិទការភ្នាល់ប៉ុណ្ណោះ។ ការដាក់ស្នើផ្ទៀងផ្ទាត់នឹងចាក់សោលទ្ធផល ហើយផ្សព្វផ្ទាយនៅម៉ោងកំណត់។',
+  live_official_round: 'លេខជុំផ្លូវការ',
+  live_winning_num: 'លេខឈ្នះផ្លូវការ (0–9)',
+  live_source: 'ប្រភពលទ្ធផលផ្លូវការ',
+  live_evidence: 'ភស្តុតាងអាចផ្ទៀងផ្ទាត់បាន (យ៉ាងតិច 8 តួអក្សរ)',
+  live_reason: 'មូលហេតុផ្ទៀងផ្ទាត់ (យ៉ាងតិច 5 តួអក្សរ)',
+  live_verify_status: 'ស្ថានភាពផ្ទៀងផ្ទាត់',
+  live_submit_verify: 'ដាក់ស្នើផ្ទៀងផ្ទាត់',
+  live_submitting: 'កំពុងផ្ទៀងផ្ទាត់...',
+  live_publish_btn: 'ផ្សព្វផ្ទាយលទ្ធផលបានផ្ទៀងផ្ទាត់',
+  live_status_open: 'កំពុងបើកភ្នាល់ (រង់ចាំបិទភ្នាល់)',
+  live_status_ready: 'បានបិទភ្នាល់ · រួចរាល់សម្រាប់ផ្ទៀងផ្ទាត់',
+  live_status_verified: 'បានផ្ទៀងផ្ទាត់ និងចាក់សោសម្រាប់ផ្សព្វផ្ទាយ',
 };
 
 const DICTS: Record<AdminLang, Record<keyof typeof EN, string>> = {

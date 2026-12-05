@@ -109,6 +109,13 @@ export function AdminResultManagementPanel({
   const [preCommitting, setPreCommitting] = useState(false);
   const cutoffInputRef = React.useRef<HTMLInputElement | null>(null);
 
+  // Live Official Result Entry & Verification form state
+  const [liveEntryNumber, setLiveEntryNumber] = useState<number>(0);
+  const [liveOfficialSource, setLiveOfficialSource] = useState<string>('official_external_draw');
+  const [liveEvidence, setLiveEvidence] = useState<string>('');
+  const [liveReason, setLiveReason] = useState<string>('');
+  const [submittingVerify, setSubmittingVerify] = useState<boolean>(false);
+
   // Next Result Setup (Noncash DEMO Mode) state
   const [demoPeriodId, setDemoPeriodId] = useState<string>('');
   const [demoTestNumber, setDemoTestNumber] = useState<number>(1);
@@ -323,6 +330,50 @@ export function AdminResultManagementPanel({
       onNotify(err?.message || 'Unable to pre-commit upcoming round.', true);
     } finally {
       setPreCommitting(false);
+    }
+  };
+
+  const handleSubmitLiveVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate || !cur) return;
+    setSubmittingVerify(true);
+    try {
+      await apiFetch(`/api/admin/result-management/rounds/${cur.id}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({
+          winningNumber: Number(liveEntryNumber),
+          officialSource: liveOfficialSource.trim(),
+          reason: liveReason.trim(),
+          evidence: liveEvidence.trim(),
+        }),
+      });
+      onNotify(`Verified & locked official result #${liveEntryNumber} for round #${cur.periodId}.`);
+      setLiveEvidence('');
+      setLiveReason('');
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to verify official result.', true);
+    } finally {
+      setSubmittingVerify(false);
+    }
+  };
+
+  const handlePublishLiveDirect = async () => {
+    if (!canMutate || !cur) return;
+    setPublishing(true);
+    try {
+      await apiFetch(`/api/admin/result-management/rounds/${cur.id}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({
+          resultSource: cur.resultStatus === 'verified' ? 'official_verified' : 'csprng_auto',
+        }),
+      });
+      onNotify(`Published verified result for round #${cur.periodId}.`);
+      await loadOverview();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to publish result.', true);
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -614,6 +665,177 @@ export function AdminResultManagementPanel({
               {opMode === 'live' ? at(adminLang, 'op_mode_live_desc') : at(adminLang, 'demo_setup_badge')}
             </div>
           </div>
+
+          {/* A. LIVE RESULT MANAGEMENT CARD */}
+          {opMode === 'live' && cur && (
+            <div className="bg-white rounded-2xl border border-rose-200/80 shadow-xs p-5 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-[#D92D20]" />
+                    <h3 className="text-base font-extrabold text-slate-900">
+                      {at(adminLang, 'live_entry_title')}
+                    </h3>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase border ${
+                        cur.resultStatus === 'verified'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : liveBettingOpen
+                          ? 'bg-slate-100 text-slate-600 border-slate-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      {cur.resultStatus === 'verified'
+                        ? at(adminLang, 'live_status_verified')
+                        : liveBettingOpen
+                        ? at(adminLang, 'live_status_open')
+                        : at(adminLang, 'live_status_ready')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">{at(adminLang, 'live_entry_subtitle')}</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500">{at(adminLang, 'nrm_game_type')}</div>
+                  <div className="font-bold text-slate-900 mt-1">{MODE_LABELS[mode]}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-rose-50/60 border border-rose-200/70">
+                  <div className="text-rose-700">{at(adminLang, 'live_official_round')}</div>
+                  <div className="font-mono-num font-extrabold text-slate-900 mt-1">#{cur.periodId}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500">{at(adminLang, 'nrm_closing_time')}</div>
+                  <div className="font-mono-num font-semibold text-slate-800 mt-1">
+                    {new Date(cur.bettingClosesAt || cur.closesAt).toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500">{at(adminLang, 'nrm_result_time')}</div>
+                  <div className="font-mono-num font-semibold text-slate-800 mt-1">
+                    {new Date(cur.resultAt || cur.endsAt).toLocaleString()}
+                  </div>
+                </div>
+              </div>
+
+              {canMutate && (
+                <form onSubmit={handleSubmitLiveVerify} className="space-y-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                    <div className="lg:col-span-5">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        {at(adminLang, 'live_winning_num')}
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            disabled={liveBettingOpen || cur.resultStatus === 'verified'}
+                            onClick={() => setLiveEntryNumber(n)}
+                            className={`w-9 h-9 rounded-xl text-xs font-extrabold font-mono-num border transition cursor-pointer disabled:opacity-40 ${
+                              liveEntryNumber === n
+                                ? 'bg-[#D92D20] text-white border-[#D92D20] shadow-xs'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-4">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        {at(adminLang, 'live_source')}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={4}
+                        disabled={liveBettingOpen || cur.resultStatus === 'verified'}
+                        value={liveOfficialSource}
+                        onChange={(e) => setLiveOfficialSource(e.target.value)}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-900 disabled:opacity-50"
+                      />
+                    </div>
+
+                    <div className="lg:col-span-3">
+                      <div className="text-xs font-semibold text-slate-700 mb-1.5">
+                        {at(adminLang, 'demo_preview_label')}
+                      </div>
+                      <div className="h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-2 text-xs">
+                        <span
+                          className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-extrabold font-mono-num ${numberDotClass(
+                            liveEntryNumber
+                          )}`}
+                        >
+                          {liveEntryNumber}
+                        </span>
+                        <span className="font-bold text-slate-800 truncate">
+                          {classifyDisplay(liveEntryNumber).colors} · {classifyDisplay(liveEntryNumber).size}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {at(adminLang, 'live_evidence')}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={8}
+                        disabled={liveBettingOpen || cur.resultStatus === 'verified'}
+                        value={liveEvidence}
+                        onChange={(e) => setLiveEvidence(e.target.value)}
+                        placeholder="e.g. Official Draw Sheet #2026-8841"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs disabled:opacity-50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {at(adminLang, 'live_reason')}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={5}
+                        disabled={liveBettingOpen || cur.resultStatus === 'verified'}
+                        value={liveReason}
+                        onChange={(e) => setLiveReason(e.target.value)}
+                        placeholder="e.g. Independently verified post-close official draw"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs disabled:opacity-50"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <button
+                      type="submit"
+                      disabled={liveBettingOpen || cur.resultStatus === 'verified' || submittingVerify}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      {submittingVerify ? at(adminLang, 'live_submitting') : at(adminLang, 'live_submit_verify')}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={liveBettingOpen || liveRemainingSec > 0 || publishing}
+                      onClick={handlePublishLiveDirect}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#D92D20] hover:bg-[#b82217] text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      {publishing ? 'Publishing...' : at(adminLang, 'live_publish_btn')}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
 
           {/* A. LIVE RESULT MANAGEMENT CARD */}
           {opMode === 'live' && selectedUpcoming && (

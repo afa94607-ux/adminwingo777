@@ -22,6 +22,7 @@ import {
   preCommitUpcomingRound,
   publishVerifiedRoundResult,
   settleDueRounds,
+  verifyOfficialRoundResult,
 } from '../roundManager.ts';
 import { WINGO_MODES, classifyNumber, type WinGoMode } from '../rules.ts';
 
@@ -164,6 +165,59 @@ resultManagementRouter.get('/rounds/:id', async (req, res) => {
     return res.status(500).json({ error: 'Unable to load round details.' });
   }
 });
+
+resultManagementRouter.post(
+  '/rounds/:id/verify',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const roundId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(roundId)) {
+      return res.status(400).json({ error: 'Invalid round ID.' });
+    }
+    const schema = z.object({
+      winningNumber: z.number().int().min(0).max(9),
+      officialSource: z.string().trim().min(4, 'Official result source is required (min 4 chars).').max(120),
+      reason: z.string().trim().min(5, 'Verification reason is required (min 5 chars).').max(300),
+      evidence: z.string().trim().min(8, 'Verifiable evidence is required (min 8 chars).').max(500),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid verification payload.' });
+    }
+
+    try {
+      const verifiedRound = await verifyOfficialRoundResult({
+        roundId,
+        winningNumber: parsed.data.winningNumber,
+        officialSource: parsed.data.officialSource,
+        reason: parsed.data.reason,
+        evidence: parsed.data.evidence,
+        adminUserId: req.authUser!.id,
+        adminEmail: req.authUser!.email || req.authUser!.username || null,
+        ipAddress: getClientIp(req),
+      });
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.username,
+        action: 'admin.result_verified',
+        entityType: 'game_round',
+        entityId: verifiedRound.periodId,
+        details: {
+          mode: verifiedRound.mode,
+          winningNumber: verifiedRound.winningNumber,
+          officialSource: verifiedRound.resultSource,
+        },
+        ipAddress: getClientIp(req) || undefined,
+      });
+
+      return res.json({ round: verifiedRound });
+    } catch (error: any) {
+      const status = error?.statusCode || 500;
+      return res.status(status).json({ error: error?.message || 'Unable to verify official result.' });
+    }
+  }
+);
 
 resultManagementRouter.post(
   '/rounds/:id/publish',
