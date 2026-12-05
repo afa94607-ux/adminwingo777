@@ -226,6 +226,11 @@ const EN = {
   live_status_open: 'Betting Open (Locked until close)',
   live_status_ready: 'Betting Closed · Ready for Verification',
   live_status_verified: 'Verified & Locked for Publication',
+  live_hint_open: 'Betting is currently OPEN. Result entry unlocks automatically when betting closes in',
+  live_hint_fill: 'Controls unlocked. Enter Official Source (4+ chars), Evidence (8+ chars), and Reason (5+ chars) to enable Submit for Verification.',
+  live_hint_ready_submit: 'All verification requirements satisfied. Ready to submit official result for verification.',
+  live_hint_wait_publish: 'Result is verified & locked. Publish Verified Result unlocks at scheduled result time in',
+  live_hint_ready_publish: 'Scheduled result time reached. Click Publish Verified Result to settle bets and publish.',
 };
 
 const ZH: Record<keyof typeof EN, string> = {
@@ -439,6 +444,11 @@ const ZH: Record<keyof typeof EN, string> = {
   live_status_open: '投注中（封盘后才可核验）',
   live_status_ready: '已封盘 · 可提交核验',
   live_status_verified: '已核验锁定 · 待发布',
+  live_hint_open: '当前正在投注中。封盘后结果录入将自动解锁，剩余',
+  live_hint_fill: '已解锁。请填写官方来源(至少4字)、证据(至少8字)和说明(至少5字)以启用提交核验。',
+  live_hint_ready_submit: '核验信息已完整，可立即点击“提交核验”。',
+  live_hint_wait_publish: '结果已核验锁定。到达预定开奖时间后可发布，剩余',
+  live_hint_ready_publish: '已到达开奖时间，请点击“发布已核验结果”完成结算与发布。',
 };
 
 const KM: Record<keyof typeof EN, string> = {
@@ -652,6 +662,11 @@ const KM: Record<keyof typeof EN, string> = {
   live_status_open: 'កំពុងបើកភ្នាល់ (រង់ចាំបិទភ្នាល់)',
   live_status_ready: 'បានបិទភ្នាល់ · រួចរាល់សម្រាប់ផ្ទៀងផ្ទាត់',
   live_status_verified: 'បានផ្ទៀងផ្ទាត់ និងចាក់សោសម្រាប់ផ្សព្វផ្ទាយ',
+  live_hint_open: 'ការភ្នាល់កំពុងបើក។ ការបញ្ចូលលទ្ធផលនឹងដោះសោដោយស្វ័យប្រវត្តិពេលបិទភ្នាល់ក្នុង',
+  live_hint_fill: 'បានដោះសោ។ សូមបញ្ចូលប្រភពផ្លូវការ (4+ តួអក្សរ) ភស្តុតាង (8+ តួអក្សរ) និងមូលហេតុ (5+ តួអក្សរ)។',
+  live_hint_ready_submit: 'ព័ត៌មានគ្រប់គ្រាន់ហើយ។ រួចរាល់សម្រាប់ដាក់ស្នើផ្ទៀងផ្ទាត់។',
+  live_hint_wait_publish: 'លទ្ធផលត្រូវបានផ្ទៀងផ្ទាត់ និងចាក់សោ។ អាចផ្សព្វផ្ទាយនៅម៉ោងកំណត់ក្នុង',
+  live_hint_ready_publish: 'ដល់ម៉ោងចេញលទ្ធផលហើយ។ សូមចុចផ្សព្វផ្ទាយលទ្ធផលបានផ្ទៀងផ្ទាត់។',
 };
 
 const DICTS: Record<AdminLang, Record<keyof typeof EN, string>> = {
