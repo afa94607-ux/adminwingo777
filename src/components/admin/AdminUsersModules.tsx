@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../../lib/api';
 import { at, type AdminLang } from './adminI18n';
+import { AdminDashboardFinancialReports } from './AdminDashboardFinancialReports';
 
 // =========================================================================
 // MODULE 1: DASHBOARD
@@ -35,17 +36,49 @@ export function AdminDashboardModule({
   const [data, setData] = useState<any>(null);
   const [txType, setTxType] = useState('all');
   const [txSearch, setTxSearch] = useState('');
+  const [players, setPlayers] = useState<any[]>([]);
+  const [deposits, setDeposits] = useState<any[]>([]);
+  const [withdrawals, setWithdrawals] = useState<any[]>([]);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportsError, setReportsError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   const load = useCallback(async () => {
     const res = await apiFetch('/api/admin/dashboard');
     setData(res);
   }, []);
 
+  const loadReports = useCallback(async () => {
+    setReportsLoading(true);
+    setReportsError(null);
+    try {
+      const [dashRes, plyRes, depRes, wdRes] = await Promise.all([
+        apiFetch('/api/admin/dashboard'),
+        apiFetch('/api/admin/players'),
+        apiFetch('/api/admin/finance/deposits?status=all'),
+        apiFetch('/api/admin/finance/withdrawals?status=all&method=all'),
+      ]);
+      setData(dashRes);
+      setPlayers(plyRes.items || []);
+      setDeposits(depRes.items || []);
+      setWithdrawals(wdRes.items || []);
+      setLastUpdated(new Date());
+    } catch (err: any) {
+      setReportsError(err?.message || 'Unable to load authoritative financial report data.');
+    } finally {
+      setReportsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    load().catch(() => {});
+    loadReports();
     const iv = setInterval(() => load().catch(() => {}), 5000);
-    return () => clearInterval(iv);
-  }, [load]);
+    const repIv = setInterval(() => loadReports().catch(() => {}), 30000);
+    return () => {
+      clearInterval(iv);
+      clearInterval(repIv);
+    };
+  }, [load, loadReports]);
 
   const kpis = data?.kpis || {};
   const filteredTx = (data?.recentTransactions || []).filter((tx: any) => {
@@ -310,6 +343,18 @@ export function AdminDashboardModule({
           </div>
         </div>
       </div>
+
+      <AdminDashboardFinancialReports
+        adminLang={adminLang}
+        dashboardData={data}
+        players={players}
+        deposits={deposits}
+        withdrawals={withdrawals}
+        loading={reportsLoading}
+        error={reportsError}
+        lastUpdated={lastUpdated}
+        onRefresh={loadReports}
+      />
     </div>
   );
 }
