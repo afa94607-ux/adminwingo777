@@ -444,6 +444,26 @@ export const demoNextResults = pgTable('demo_next_results', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const sandboxPromotionRewards = pgTable('sandbox_promotion_rewards', {
+  id: serial('id').primaryKey(),
+  campaignId: text('campaign_id').notNull(),
+  campaignTitle: text('campaign_title').notNull(),
+  referrerUsername: text('referrer_username').notNull(),
+  referredUsername: text('referred_username').notNull(),
+  recipientRole: text('recipient_role').notNull(),
+  recipientUsername: text('recipient_username').notNull(),
+  depositAmount: numeric('deposit_amount', { precision: 18, scale: 2 }).notNull(),
+  rewardAmount: numeric('reward_amount', { precision: 18, scale: 2 }).notNull(),
+  isFirstDeposit: boolean('is_first_deposit').notNull().default(true),
+  isSandbox: boolean('is_sandbox').notNull().default(true),
+  isWithdrawable: boolean('is_withdrawable').notNull().default(false),
+  status: text('status').notNull().default('credited_virtual'),
+  idempotencyKey: text('idempotency_key').notNull().unique(),
+  adminUserId: integer('admin_user_id').references(() => users.id),
+  adminEmail: text('admin_email'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   wallet: one(wallets, { fields: [users.id], references: [wallets.userId] }),
   bets: many(bets),

@@ -14,6 +14,7 @@ import {
   giftRedemptions,
   ledgerTransactions,
   platformSettings,
+  sandboxPromotionRewards,
   sessions,
   supportMessages,
   supportTickets,
@@ -825,19 +826,72 @@ interface CampaignItem {
   id: string;
   title: string;
   description: string;
-  bonusType: 'deposit_match' | 'cashback' | 'referral_boost' | 'event';
+  bonusType: 'deposit_match' | 'cashback' | 'referral_boost' | 'fixed_referral_reward' | 'event';
   bonusPercent: number;
   minQualifyingAmount: number;
+  fixedRewardAmount: number;
+  rewardRecipient: 'referrer' | 'referred_friend' | 'both';
+  firstDepositOnly: boolean;
+  oneRewardPerReferredFriend: boolean;
+  startDate: string | null;
+  expirationDate: string | null;
   active: boolean;
+  sandboxOnly: boolean;
+  realMoneyEnabled: boolean;
   createdAt: string;
+  updatedAt?: string;
+}
+
+const campaignInputSchema = z.object({
+  title: z.string().trim().min(3, 'Campaign title must be at least 3 characters.').max(120),
+  description: z.string().trim().min(5, 'Description must be at least 5 characters.').max(500),
+  bonusType: z
+    .enum(['deposit_match', 'cashback', 'referral_boost', 'fixed_referral_reward', 'event'])
+    .default('fixed_referral_reward'),
+  bonusPercent: z.coerce.number().min(0).max(100).default(0),
+  minQualifyingAmount: z.coerce.number().min(0, 'Minimum qualifying deposit cannot be negative.').default(0),
+  fixedRewardAmount: z.coerce.number().min(0, 'Fixed reward amount cannot be negative.').default(0),
+  rewardRecipient: z.enum(['referrer', 'referred_friend', 'both']).default('referrer'),
+  firstDepositOnly: z.boolean().default(true),
+  oneRewardPerReferredFriend: z.boolean().default(true),
+  startDate: z.string().trim().nullable().optional(),
+  expirationDate: z.string().trim().nullable().optional(),
+  active: z.boolean().default(true),
+  realMoneyEnabled: z.boolean().optional().default(false),
+});
+
+function normalizeCampaignRecord(raw: any): CampaignItem {
+  return {
+    id: String(raw.id),
+    title: String(raw.title || ''),
+    description: String(raw.description || ''),
+    bonusType: raw.bonusType || 'deposit_match',
+    bonusPercent: Number(raw.bonusPercent ?? 0),
+    minQualifyingAmount: Number(raw.minQualifyingAmount ?? 0),
+    fixedRewardAmount: Number(raw.fixedRewardAmount ?? 0),
+    rewardRecipient: raw.rewardRecipient || 'referrer',
+    firstDepositOnly: raw.firstDepositOnly !== false,
+    oneRewardPerReferredFriend: raw.oneRewardPerReferredFriend !== false,
+    startDate: raw.startDate || null,
+    expirationDate: raw.expirationDate || null,
+    active: Boolean(raw.active),
+    sandboxOnly: true,
+    realMoneyEnabled: false,
+    createdAt: raw.createdAt || new Date().toISOString(),
+    updatedAt: raw.updatedAt,
+  };
 }
 
 adminFinanceSystemRouter.get(
   '/campaigns',
   requireAdmin(['super_admin', 'admin', 'finance']),
   async (_req, res) => {
-    const items = await getSettingJson<CampaignItem[]>('promotions_campaigns', []);
-    return res.json({ items });
+    const rawItems = await getSettingJson<any[]>('promotions_campaigns', []);
+    return res.json({
+      sandboxOnly: true,
+      realMoneyPromotionsEnabled: false,
+      items: rawItems.map(normalizeCampaignRecord),
+    });
   }
 );
 
@@ -845,23 +899,44 @@ adminFinanceSystemRouter.post(
   '/campaigns',
   requireAdmin(['super_admin', 'admin']),
   async (req: AuthenticatedRequest, res) => {
-    const schema = z.object({
-      title: z.string().trim().min(3).max(120),
-      description: z.string().trim().min(5).max(500),
-      bonusType: z.enum(['deposit_match', 'cashback', 'referral_boost', 'event']).default('deposit_match'),
-      bonusPercent: z.number().min(0).max(100).default(0),
-      minQualifyingAmount: z.number().min(0).default(0),
-      active: z.boolean().default(true),
-    });
-    const parsed = schema.safeParse(req.body);
+    if (req.body?.realMoneyEnabled === true) {
+      return res.status(403).json({
+        error:
+          'Real-money promotions are disabled until required compliance and payment checks are completed. Use Sandbox Test Mode.',
+      });
+    }
+    const parsed = campaignInputSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid campaign data.' });
     }
-    const current = await getSettingJson<CampaignItem[]>('promotions_campaigns', []);
+    const d = parsed.data;
+    if (d.startDate && d.expirationDate && d.startDate > d.expirationDate) {
+      return res.status(400).json({ error: 'Expiration date must be on or after the start date.' });
+    }
+    if (d.bonusType === 'fixed_referral_reward' && d.fixedRewardAmount <= 0) {
+      return res.status(400).json({ error: 'Fixed reward amount must be greater than 0.' });
+    }
+
+    const current = (await getSettingJson<any[]>('promotions_campaigns', [])).map(normalizeCampaignRecord);
+    const nowIso = new Date().toISOString();
     const item: CampaignItem = {
       id: `CMP-${Date.now().toString(36).toUpperCase()}`,
-      ...parsed.data,
-      createdAt: new Date().toISOString(),
+      title: d.title,
+      description: d.description,
+      bonusType: d.bonusType,
+      bonusPercent: d.bonusPercent,
+      minQualifyingAmount: d.minQualifyingAmount,
+      fixedRewardAmount: d.fixedRewardAmount,
+      rewardRecipient: d.rewardRecipient,
+      firstDepositOnly: d.firstDepositOnly,
+      oneRewardPerReferredFriend: d.oneRewardPerReferredFriend,
+      startDate: d.startDate || null,
+      expirationDate: d.expirationDate || null,
+      active: d.active,
+      sandboxOnly: true,
+      realMoneyEnabled: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
     const next = [item, ...current];
     await upsertSettingJson('promotions_campaigns', next, req.authUser!.id);
@@ -872,36 +947,277 @@ adminFinanceSystemRouter.post(
       action: 'admin.campaign_created',
       entityType: 'campaign',
       entityId: item.id,
-      details: { title: item.title },
+      details: {
+        title: item.title,
+        bonusType: item.bonusType,
+        minQualifyingAmount: item.minQualifyingAmount,
+        fixedRewardAmount: item.fixedRewardAmount,
+        rewardRecipient: item.rewardRecipient,
+        sandboxOnly: true,
+      },
       ipAddress: req.ip,
     });
     return res.status(201).json({ campaign: item, items: next });
   }
 );
 
+const campaignUpdateSchema = z.object({
+  title: z.string().trim().min(3, 'Campaign title must be at least 3 characters.').max(120).optional(),
+  description: z.string().trim().min(5, 'Description must be at least 5 characters.').max(500).optional(),
+  bonusType: z
+    .enum(['deposit_match', 'cashback', 'referral_boost', 'fixed_referral_reward', 'event'])
+    .optional(),
+  bonusPercent: z.coerce.number().min(0).max(100).optional(),
+  minQualifyingAmount: z.coerce.number().min(0, 'Minimum qualifying deposit cannot be negative.').optional(),
+  fixedRewardAmount: z.coerce.number().min(0, 'Fixed reward amount cannot be negative.').optional(),
+  rewardRecipient: z.enum(['referrer', 'referred_friend', 'both']).optional(),
+  firstDepositOnly: z.boolean().optional(),
+  oneRewardPerReferredFriend: z.boolean().optional(),
+  startDate: z.string().trim().nullable().optional(),
+  expirationDate: z.string().trim().nullable().optional(),
+  active: z.boolean().optional(),
+  realMoneyEnabled: z.boolean().optional(),
+});
+
+async function updateCampaignHandler(req: AuthenticatedRequest, res: any) {
+  if (req.body?.realMoneyEnabled === true) {
+    return res.status(403).json({
+      error:
+        'Real-money promotions are disabled until required compliance and payment checks are completed. Use Sandbox Test Mode.',
+    });
+  }
+  const current = (await getSettingJson<any[]>('promotions_campaigns', [])).map(normalizeCampaignRecord);
+  const existing = current.find((c) => c.id === req.params.id);
+  if (!existing) {
+    return res.status(404).json({ error: 'Promotion campaign not found.' });
+  }
+
+  const parsed = campaignUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid campaign update.' });
+  }
+
+  const merged: CampaignItem = {
+    ...existing,
+    ...parsed.data,
+    startDate: parsed.data.startDate !== undefined ? parsed.data.startDate || null : existing.startDate,
+    expirationDate:
+      parsed.data.expirationDate !== undefined ? parsed.data.expirationDate || null : existing.expirationDate,
+    sandboxOnly: true,
+    realMoneyEnabled: false,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (merged.startDate && merged.expirationDate && merged.startDate > merged.expirationDate) {
+    return res.status(400).json({ error: 'Expiration date must be on or after the start date.' });
+  }
+  if (merged.bonusType === 'fixed_referral_reward' && merged.fixedRewardAmount <= 0) {
+    return res.status(400).json({ error: 'Fixed reward amount must be greater than 0.' });
+  }
+
+  const next = current.map((c) => (c.id === req.params.id ? merged : c));
+  await upsertSettingJson('promotions_campaigns', next, req.authUser!.id);
+
+  await recordAuditLog({
+    actorUserId: req.authUser!.id,
+    actorEmail: req.authUser!.username || req.authUser!.email,
+    action: 'admin.campaign_updated',
+    entityType: 'campaign',
+    entityId: merged.id,
+    details: {
+      title: merged.title,
+      active: merged.active,
+      minQualifyingAmount: merged.minQualifyingAmount,
+      fixedRewardAmount: merged.fixedRewardAmount,
+    },
+    ipAddress: req.ip,
+  });
+
+  return res.json({ campaign: merged, items: next });
+}
+
 adminFinanceSystemRouter.patch(
   '/campaigns/:id',
   requireAdmin(['super_admin', 'admin']),
-  async (req: AuthenticatedRequest, res) => {
-    const schema = z.object({ active: z.boolean() });
-    const parsed = schema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid campaign update.' });
+  updateCampaignHandler
+);
 
-    const current = await getSettingJson<CampaignItem[]>('promotions_campaigns', []);
-    const next = current.map((c) => (c.id === req.params.id ? { ...c, active: parsed.data.active } : c));
-    await upsertSettingJson('promotions_campaigns', next, req.authUser!.id);
-    return res.json({ items: next });
-  }
+adminFinanceSystemRouter.put(
+  '/campaigns/:id',
+  requireAdmin(['super_admin', 'admin']),
+  updateCampaignHandler
 );
 
 adminFinanceSystemRouter.delete(
   '/campaigns/:id',
   requireAdmin(['super_admin', 'admin']),
   async (req: AuthenticatedRequest, res) => {
-    const current = await getSettingJson<CampaignItem[]>('promotions_campaigns', []);
+    const current = (await getSettingJson<any[]>('promotions_campaigns', [])).map(normalizeCampaignRecord);
     const next = current.filter((c) => c.id !== req.params.id);
     await upsertSettingJson('promotions_campaigns', next, req.authUser!.id);
     return res.json({ items: next });
+  }
+);
+
+adminFinanceSystemRouter.get(
+  '/campaigns/sandbox-rewards',
+  requireAdmin(['super_admin', 'admin', 'finance']),
+  async (req, res) => {
+    const campaignId = String(req.query.campaignId || '').trim();
+    const rows = campaignId
+      ? await db
+          .select()
+          .from(sandboxPromotionRewards)
+          .where(eq(sandboxPromotionRewards.campaignId, campaignId))
+          .orderBy(desc(sandboxPromotionRewards.createdAt))
+          .limit(100)
+      : await db
+          .select()
+          .from(sandboxPromotionRewards)
+          .orderBy(desc(sandboxPromotionRewards.createdAt))
+          .limit(100);
+    return res.json({ isSandbox: true, nonWithdrawable: true, items: rows });
+  }
+);
+
+adminFinanceSystemRouter.post(
+  '/campaigns/:id/sandbox-simulate',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      referrerUsername: z.string().trim().min(2).max(64),
+      referredUsername: z.string().trim().min(2).max(64),
+      depositAmount: z.coerce.number().positive('Deposit amount must be positive.'),
+      isFirstDeposit: z.boolean().default(true),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid sandbox simulation payload.' });
+    }
+
+    const { referrerUsername, referredUsername, depositAmount, isFirstDeposit } = parsed.data;
+    if (referrerUsername.toLowerCase() === referredUsername.toLowerCase()) {
+      return res.status(400).json({ error: 'Self-referral is not eligible for referral rewards.' });
+    }
+
+    const current = (await getSettingJson<any[]>('promotions_campaigns', [])).map(normalizeCampaignRecord);
+    const campaign = current.find((c) => c.id === req.params.id);
+    if (!campaign) {
+      return res.status(404).json({ error: 'Promotion campaign not found.' });
+    }
+    if (!campaign.active) {
+      return res.status(400).json({ error: 'Campaign is currently inactive.' });
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (campaign.startDate && todayStr < campaign.startDate) {
+      return res.status(400).json({ error: `Campaign has not started yet (starts ${campaign.startDate}).` });
+    }
+    if (campaign.expirationDate && todayStr > campaign.expirationDate) {
+      return res.status(400).json({ error: `Campaign expired on ${campaign.expirationDate}.` });
+    }
+
+    if (depositAmount < campaign.minQualifyingAmount) {
+      return res.status(400).json({
+        error: `Deposit $${depositAmount.toFixed(2)} is below the minimum qualifying deposit of $${campaign.minQualifyingAmount.toFixed(2)}.`,
+      });
+    }
+
+    if (campaign.firstDepositOnly && !isFirstDeposit) {
+      return res.status(400).json({
+        error: 'This campaign applies to first deposit only.',
+      });
+    }
+
+    const rewardAmount =
+      campaign.fixedRewardAmount > 0
+        ? Math.round(campaign.fixedRewardAmount * 100) / 100
+        : Math.round(((depositAmount * campaign.bonusPercent) / 100) * 100) / 100;
+
+    if (rewardAmount <= 0) {
+      return res.status(400).json({ error: 'Calculated reward amount must be greater than 0.' });
+    }
+
+    const normalizedReferred = referredUsername.toLowerCase();
+    const normalizedReferrer = referrerUsername.toLowerCase();
+
+    if (campaign.oneRewardPerReferredFriend) {
+      const existing = await db
+        .select({ id: sandboxPromotionRewards.id })
+        .from(sandboxPromotionRewards)
+        .where(
+          and(
+            eq(sandboxPromotionRewards.campaignId, campaign.id),
+            eq(sandboxPromotionRewards.referredUsername, normalizedReferred)
+          )
+        )
+        .limit(1);
+      if (existing.length > 0) {
+        return res.status(409).json({
+          error: `Duplicate reward blocked: referred friend "${referredUsername}" has already been rewarded under this campaign.`,
+        });
+      }
+    }
+
+    const recipients: { role: 'referrer' | 'referred_friend'; username: string }[] =
+      campaign.rewardRecipient === 'both'
+        ? [
+            { role: 'referrer', username: normalizedReferrer },
+            { role: 'referred_friend', username: normalizedReferred },
+          ]
+        : campaign.rewardRecipient === 'referred_friend'
+        ? [{ role: 'referred_friend', username: normalizedReferred }]
+        : [{ role: 'referrer', username: normalizedReferrer }];
+
+    const inserted = [];
+    for (const r of recipients) {
+      const [row] = await db
+        .insert(sandboxPromotionRewards)
+        .values({
+          campaignId: campaign.id,
+          campaignTitle: campaign.title,
+          referrerUsername: normalizedReferrer,
+          referredUsername: normalizedReferred,
+          recipientRole: r.role,
+          recipientUsername: r.username,
+          depositAmount: depositAmount.toFixed(2),
+          rewardAmount: rewardAmount.toFixed(2),
+          isFirstDeposit,
+          isSandbox: true,
+          isWithdrawable: false,
+          status: 'credited_virtual',
+          idempotencyKey: `sbx:${campaign.id}:${normalizedReferred}:${r.role}:${crypto.randomBytes(4).toString('hex')}`,
+          adminUserId: req.authUser!.id,
+          adminEmail: req.authUser!.username || req.authUser!.email || null,
+        })
+        .returning();
+      inserted.push(row);
+    }
+
+    await recordAuditLog({
+      actorUserId: req.authUser!.id,
+      actorEmail: req.authUser!.username || req.authUser!.email,
+      action: 'admin.sandbox_reward_simulated',
+      entityType: 'sandbox_promotion_reward',
+      entityId: campaign.id,
+      details: {
+        referrerUsername: normalizedReferrer,
+        referredUsername: normalizedReferred,
+        depositAmount,
+        rewardAmount,
+        recipient: campaign.rewardRecipient,
+        isSandbox: true,
+        isWithdrawable: false,
+      },
+      ipAddress: req.ip,
+    });
+
+    return res.status(201).json({
+      isSandbox: true,
+      isWithdrawable: false,
+      rewardAmount,
+      rewards: inserted,
+    });
   }
 );
 

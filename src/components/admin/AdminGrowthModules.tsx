@@ -403,107 +403,357 @@ export function AdminPromotionsModule({
   adminLang: AdminLang;
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
-  const [items, setItems] = useState<any[]>([]);
-  const [form, setForm] = useState({
+  const emptyForm = {
     title: '',
     description: '',
-    bonusType: 'deposit_match' as 'deposit_match' | 'cashback' | 'referral_boost' | 'event',
-    bonusPercent: 3,
-    minQualifyingAmount: 100,
-  });
+    bonusType: 'fixed_referral_reward' as
+      | 'fixed_referral_reward'
+      | 'deposit_match'
+      | 'cashback'
+      | 'referral_boost'
+      | 'event',
+    bonusPercent: 0,
+    minQualifyingAmount: 10,
+    fixedRewardAmount: 5,
+    rewardRecipient: 'referrer' as 'referrer' | 'referred_friend' | 'both',
+    firstDepositOnly: true,
+    oneRewardPerReferredFriend: true,
+    startDate: '',
+    expirationDate: '',
+    active: true,
+  };
+
+  const [items, setItems] = useState<any[]>([]);
+  const [sandboxRewards, setSandboxRewards] = useState<any[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState(emptyForm);
+
+  // Sandbox simulator form
+  const [simCampaignId, setSimCampaignId] = useState<string>('');
+  const [simReferrer, setSimReferrer] = useState('test_referrer');
+  const [simReferred, setSimReferred] = useState('test_friend_01');
+  const [simDeposit, setSimDeposit] = useState(20);
+  const [simFirstDeposit, setSimFirstDeposit] = useState(true);
+  const [simulating, setSimulating] = useState(false);
 
   const load = useCallback(async () => {
-    const res = await apiFetch('/api/admin/campaigns');
-    setItems(res.items || []);
-  }, []);
+    const [campRes, sbxRes] = await Promise.all([
+      apiFetch('/api/admin/campaigns'),
+      apiFetch('/api/admin/campaigns/sandbox-rewards'),
+    ]);
+    const list = campRes.items || [];
+    setItems(list);
+    setSandboxRewards(sbxRes.items || []);
+    if (list.length > 0 && !simCampaignId) {
+      setSimCampaignId(list[0].id);
+    }
+  }, [simCampaignId]);
 
   useEffect(() => {
     load().catch((e) => onNotify(e?.message || 'Unable to load promotions', true));
   }, [load, onNotify]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const payload = {
+      ...form,
+      bonusPercent: Number(form.bonusPercent),
+      minQualifyingAmount: Number(form.minQualifyingAmount),
+      fixedRewardAmount: Number(form.fixedRewardAmount),
+      startDate: form.startDate || null,
+      expirationDate: form.expirationDate || null,
+      realMoneyEnabled: false,
+    };
     try {
-      await apiFetch('/api/admin/campaigns', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...form,
-          bonusPercent: Number(form.bonusPercent),
-          minQualifyingAmount: Number(form.minQualifyingAmount),
-          active: true,
-        }),
-      });
-      onNotify('Promotion campaign created.');
-      setForm({ title: '', description: '', bonusType: 'deposit_match', bonusPercent: 3, minQualifyingAmount: 100 });
+      if (editingId) {
+        await apiFetch(`/api/admin/campaigns/${editingId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        onNotify('Promotion campaign updated.');
+        setEditingId(null);
+      } else {
+        await apiFetch('/api/admin/campaigns', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        onNotify('Promotion campaign created.');
+      }
+      setForm(emptyForm);
       await load();
     } catch (err: any) {
-      onNotify(err?.message || 'Failed to create campaign', true);
+      onNotify(err?.message || 'Failed to save campaign', true);
     }
   };
 
+  const handleEdit = (c: any) => {
+    setEditingId(c.id);
+    setForm({
+      title: c.title || '',
+      description: c.description || '',
+      bonusType: c.bonusType || 'fixed_referral_reward',
+      bonusPercent: Number(c.bonusPercent ?? 0),
+      minQualifyingAmount: Number(c.minQualifyingAmount ?? 0),
+      fixedRewardAmount: Number(c.fixedRewardAmount ?? 0),
+      rewardRecipient: c.rewardRecipient || 'referrer',
+      firstDepositOnly: c.firstDepositOnly !== false,
+      oneRewardPerReferredFriend: c.oneRewardPerReferredFriend !== false,
+      startDate: c.startDate || '',
+      expirationDate: c.expirationDate || '',
+      active: Boolean(c.active),
+    });
+  };
+
   const handleToggle = async (id: string, active: boolean) => {
-    await apiFetch(`/api/admin/campaigns/${id}`, { method: 'PATCH', body: JSON.stringify({ active }) });
-    await load();
+    try {
+      await apiFetch(`/api/admin/campaigns/${id}`, { method: 'PATCH', body: JSON.stringify({ active }) });
+      await load();
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to update status', true);
+    }
   };
 
   const handleDelete = async (id: string) => {
-    await apiFetch(`/api/admin/campaigns/${id}`, { method: 'DELETE' });
-    await load();
+    try {
+      await apiFetch(`/api/admin/campaigns/${id}`, { method: 'DELETE' });
+      if (editingId === id) {
+        setEditingId(null);
+        setForm(emptyForm);
+      }
+      await load();
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to delete campaign', true);
+    }
+  };
+
+  const handleSimulateReward = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetId = simCampaignId || items[0]?.id;
+    if (!targetId) {
+      onNotify('Create an active campaign first to run a Sandbox test.', true);
+      return;
+    }
+    setSimulating(true);
+    try {
+      const res = await apiFetch<any>(`/api/admin/campaigns/${targetId}/sandbox-simulate`, {
+        method: 'POST',
+        body: JSON.stringify({
+          referrerUsername: simReferrer.trim(),
+          referredUsername: simReferred.trim(),
+          depositAmount: Number(simDeposit),
+          isFirstDeposit: simFirstDeposit,
+        }),
+      });
+      onNotify(`Sandbox virtual credit $${Number(res.rewardAmount).toFixed(2)} recorded (non-withdrawable).`);
+      await load();
+    } catch (err: any) {
+      onNotify(err?.message || 'Sandbox reward simulation rejected.', true);
+    } finally {
+      setSimulating(false);
+    }
   };
 
   return (
     <div className="space-y-5">
+      {/* Sandbox Test Mode Notice */}
+      <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 font-medium">
+        {at(adminLang, 'promo_sandbox_banner')}
+      </div>
+
+      {/* Create / Edit Promotion Campaign Form */}
       <form
-        onSubmit={handleCreate}
-        className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-3 text-xs"
+        onSubmit={handleSubmit}
+        className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs space-y-4 text-xs"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-          <input
-            type="text"
-            required
-            placeholder="Campaign Title *"
-            value={form.title}
-            onChange={(e) => setForm({ ...form, title: e.target.value })}
-            className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200 sm:col-span-2"
-          />
-          <select
-            value={form.bonusType}
-            onChange={(e) => setForm({ ...form, bonusType: e.target.value as any })}
-            className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
-          >
-            <option value="deposit_match">Deposit Match</option>
-            <option value="cashback">Cashback</option>
-            <option value="referral_boost">Referral Boost</option>
-            <option value="event">Special Event</option>
-          </select>
-          <input
-            type="number"
-            min="0"
-            max="100"
-            placeholder="Bonus %"
-            value={form.bonusPercent}
-            onChange={(e) => setForm({ ...form, bonusPercent: Number(e.target.value) })}
-            className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="sm:col-span-2">
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_campaign_title')} *
+            </label>
+            <input
+              type="text"
+              required
+              value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })}
+              placeholder="e.g. Refer a Friend $5 Bonus"
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_campaign_type')}
+            </label>
+            <select
+              value={form.bonusType}
+              onChange={(e) => setForm({ ...form, bonusType: e.target.value as any })}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            >
+              <option value="fixed_referral_reward">{at(adminLang, 'promo_type_fixed_ref')}</option>
+              <option value="deposit_match">{at(adminLang, 'promo_type_deposit_match')}</option>
+              <option value="cashback">{at(adminLang, 'promo_type_cashback')}</option>
+              <option value="referral_boost">{at(adminLang, 'promo_type_referral_boost')}</option>
+              <option value="event">{at(adminLang, 'promo_type_event')}</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_status')}
+            </label>
+            <select
+              value={form.active ? 'active' : 'inactive'}
+              onChange={(e) => setForm({ ...form, active: e.target.value === 'active' })}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            >
+              <option value="active">{at(adminLang, 'promo_status_active')}</option>
+              <option value="inactive">{at(adminLang, 'promo_status_inactive')}</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_min_deposit')}
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              required
+              value={form.minQualifyingAmount}
+              onChange={(e) => setForm({ ...form, minQualifyingAmount: Number(e.target.value) })}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_fixed_reward')}
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              required
+              value={form.fixedRewardAmount}
+              onChange={(e) => setForm({ ...form, fixedRewardAmount: Number(e.target.value) })}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_recipient')}
+            </label>
+            <select
+              value={form.rewardRecipient}
+              onChange={(e) => setForm({ ...form, rewardRecipient: e.target.value as any })}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            >
+              <option value="referrer">{at(adminLang, 'promo_rec_referrer')}</option>
+              <option value="referred_friend">{at(adminLang, 'promo_rec_referred')}</option>
+              <option value="both">{at(adminLang, 'promo_rec_both')}</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_bonus_percent')}
+            </label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.1"
+              value={form.bonusPercent}
+              onChange={(e) => setForm({ ...form, bonusPercent: Number(e.target.value) })}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_start_date')}
+            </label>
+            <input
+              type="date"
+              value={form.startDate}
+              onChange={(e) => setForm({ ...form, startDate: e.target.value })}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_expiration_date')}
+            </label>
+            <input
+              type="date"
+              value={form.expirationDate}
+              onChange={(e) => setForm({ ...form, expirationDate: e.target.value })}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+
+          <div className="sm:col-span-2 flex flex-wrap items-center gap-5 pt-4">
+            <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.firstDepositOnly}
+                onChange={(e) => setForm({ ...form, firstDepositOnly: e.target.checked })}
+                className="rounded border-slate-300 text-[#D92D20]"
+              />
+              {at(adminLang, 'promo_first_deposit_only')}
+            </label>
+            <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.oneRewardPerReferredFriend}
+                onChange={(e) => setForm({ ...form, oneRewardPerReferredFriend: e.target.checked })}
+                className="rounded border-slate-300 text-[#D92D20]"
+              />
+              {at(adminLang, 'promo_one_per_friend')}
+            </label>
+          </div>
         </div>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            required
-            placeholder="Description *"
-            value={form.description}
-            onChange={(e) => setForm({ ...form, description: e.target.value })}
-            className="flex-1 h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
-          />
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex-1 min-w-[220px]">
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_description')} *
+            </label>
+            <input
+              type="text"
+              required
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="e.g. Sandbox fixed referral reward when referred friend completes first deposit"
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+          {editingId && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingId(null);
+                setForm(emptyForm);
+              }}
+              className="h-9 px-3.5 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+            >
+              {at(adminLang, 'promo_cancel_edit')}
+            </button>
+          )}
           <button
             type="submit"
-            className="h-9 px-4 rounded-lg bg-[#D92D20] text-white font-semibold inline-flex items-center gap-1"
+            className="h-9 px-4 rounded-lg bg-[#D92D20] text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" /> {at(adminLang, 'create')}
+            <Plus className="w-3.5 h-3.5" />{' '}
+            {editingId ? at(adminLang, 'promo_save_changes') : at(adminLang, 'create')}
           </button>
         </div>
       </form>
 
+      {/* Configured Campaigns Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {items.length === 0 ? (
           <div className="md:col-span-2 bg-white rounded-2xl p-10 text-center text-xs text-slate-400 border border-slate-200/80">
@@ -511,10 +761,15 @@ export function AdminPromotionsModule({
           </div>
         ) : (
           items.map((c) => (
-            <div key={c.id} className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2">
+            <div key={c.id} className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="text-sm font-bold text-slate-900">{c.title}</div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-slate-900">{c.title}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                      SANDBOX
+                    </span>
+                  </div>
                   <div className="text-xs text-slate-500 mt-0.5">{c.description}</div>
                 </div>
                 <span
@@ -525,22 +780,55 @@ export function AdminPromotionsModule({
                   {c.active ? at(adminLang, 'active') : at(adminLang, 'disabled')}
                 </span>
               </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 bg-slate-50 rounded-xl p-2.5">
+                <div>
+                  {at(adminLang, 'promo_min_deposit')}:{' '}
+                  <strong className="font-mono-num">${Number(c.minQualifyingAmount ?? 0).toFixed(2)}</strong>
+                </div>
+                <div>
+                  {at(adminLang, 'promo_fixed_reward')}:{' '}
+                  <strong className="font-mono-num text-[#D92D20]">
+                    ${Number(c.fixedRewardAmount ?? 0).toFixed(2)}
+                  </strong>
+                </div>
+                <div>
+                  {at(adminLang, 'promo_recipient')}: <strong>{c.rewardRecipient || 'referrer'}</strong>
+                </div>
+                <div>
+                  {at(adminLang, 'promo_first_deposit_only')}:{' '}
+                  <strong>{c.firstDepositOnly !== false ? 'Yes' : 'No'}</strong> ·{' '}
+                  {at(adminLang, 'promo_one_per_friend')}:{' '}
+                  <strong>{c.oneRewardPerReferredFriend !== false ? 'Yes' : 'No'}</strong>
+                </div>
+                {(c.startDate || c.expirationDate) && (
+                  <div className="col-span-2 text-slate-500">
+                    {c.startDate || '...'} → {c.expirationDate || '...'}
+                  </div>
+                )}
+              </div>
               <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-                <span className="font-mono-num text-slate-600">
-                  {c.bonusType} · {c.bonusPercent}%
+                <span className="font-mono text-[11px] text-slate-500">
+                  {c.bonusType} {c.bonusPercent > 0 ? `· ${c.bonusPercent}%` : ''}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={() => handleEdit(c)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold cursor-pointer"
+                  >
+                    {at(adminLang, 'promo_edit')}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleToggle(c.id, !c.active)}
-                    className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold"
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold cursor-pointer"
                   >
                     {c.active ? 'Disable' : 'Enable'}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDelete(c.id)}
-                    className="p-1.5 rounded-lg text-red-600 hover:bg-red-50"
+                    className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -549,6 +837,136 @@ export function AdminPromotionsModule({
             </div>
           ))
         )}
+      </div>
+
+      {/* Sandbox Simulator & Auditable Reward History */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-slate-900">{at(adminLang, 'promo_sim_title')}</h3>
+          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+            {at(adminLang, 'promo_non_withdrawable')}
+          </span>
+        </div>
+
+        <form onSubmit={handleSimulateReward} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+          <div className="lg:col-span-2">
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_campaign_title')}
+            </label>
+            <select
+              value={simCampaignId || items[0]?.id || ''}
+              onChange={(e) => setSimCampaignId(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            >
+              {items.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title} (${Number(c.fixedRewardAmount ?? 0).toFixed(2)})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_sim_referrer')}
+            </label>
+            <input
+              type="text"
+              required
+              value={simReferrer}
+              onChange={(e) => setSimReferrer(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_sim_referred')}
+            </label>
+            <input
+              type="text"
+              required
+              value={simReferred}
+              onChange={(e) => setSimReferred(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {at(adminLang, 'promo_sim_deposit')}
+            </label>
+            <input
+              type="number"
+              min="1"
+              step="0.01"
+              required
+              value={simDeposit}
+              onChange={(e) => setSimDeposit(Number(e.target.value))}
+              className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={simFirstDeposit}
+                onChange={(e) => setSimFirstDeposit(e.target.checked)}
+              />
+              {at(adminLang, 'promo_sim_first_dep')}
+            </label>
+            <button
+              type="submit"
+              disabled={simulating || items.length === 0}
+              className="h-9 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold disabled:opacity-50 cursor-pointer"
+            >
+              {simulating ? '...' : at(adminLang, 'promo_sim_btn')}
+            </button>
+          </div>
+        </form>
+
+        <div className="space-y-2 pt-2">
+          <div className="font-bold text-slate-800">{at(adminLang, 'promo_history_title')}</div>
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <th className="py-2 px-3">Campaign</th>
+                  <th className="py-2 px-3">Referrer</th>
+                  <th className="py-2 px-3">Referred Friend</th>
+                  <th className="py-2 px-3">Recipient</th>
+                  <th className="py-2 px-3 text-right">Deposit</th>
+                  <th className="py-2 px-3 text-right">Virtual Reward</th>
+                  <th className="py-2 px-3">Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sandboxRewards.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-6 text-center text-slate-400">
+                      {at(adminLang, 'no_records')}
+                    </td>
+                  </tr>
+                )}
+                {sandboxRewards.map((r) => (
+                  <tr key={r.id}>
+                    <td className="py-2 px-3 font-semibold text-slate-900">{r.campaignTitle}</td>
+                    <td className="py-2 px-3">{r.referrerUsername}</td>
+                    <td className="py-2 px-3">{r.referredUsername}</td>
+                    <td className="py-2 px-3">
+                      <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">
+                        {r.recipientUsername} ({r.recipientRole})
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono-num">${Number(r.depositAmount).toFixed(2)}</td>
+                    <td className="py-2 px-3 text-right font-mono-num font-bold text-emerald-700">
+                      +${Number(r.rewardAmount).toFixed(2)}{' '}
+                      <span className="text-[10px] text-amber-700">(VIRTUAL)</span>
+                    </td>
+                    <td className="py-2 px-3 text-slate-500">{new Date(r.createdAt).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   );
