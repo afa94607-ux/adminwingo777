@@ -265,7 +265,7 @@ export function CrmCustomer360View({
                   value={assignStaffId}
                   onChange={(e) => setAssignStaffId(e.target.value)}
                   disabled={!canWrite}
-                  className="flex-1 h-8 px-2 rounded-lg bg-slate-50 border border-slate-200 text-xs"
+                  className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-slate-50 border border-slate-200 text-xs"
                 >
                   <option value="">{s.unassigned}</option>
                   {staffList.map((st) => (
@@ -278,7 +278,7 @@ export function CrmCustomer360View({
                   <button
                     type="button"
                     onClick={handleAssignStaff}
-                    className="h-8 px-2.5 rounded-lg bg-slate-900 text-white font-semibold"
+                    className="h-8 px-2.5 rounded-lg bg-slate-900 text-white font-semibold shrink-0"
                   >
                     {s.assignStaffBtn}
                   </button>
