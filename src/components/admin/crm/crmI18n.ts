@@ -66,6 +66,31 @@ export interface CrmStrings {
   searchCustomers: string;
   viewProfile: string;
   noRecords: string;
+  intOverview: string;
+  intCrmDashboard: string;
+  intCrmAnalytics: string;
+  intAllPlayers: string;
+  intNewCustomers: string;
+  intCustomer360: string;
+  intCustomerActivity: string;
+  intCustomerGroups: string;
+  intAdminAccounts: string;
+  intStaffAssignments: string;
+  intStandardView: string;
+  intCrmFinancialReports: string;
+  intAllTickets: string;
+  intOpenTickets: string;
+  intAssignedTickets: string;
+  intResolvedTickets: string;
+  intCustomerNotes: string;
+  intStaffTasks: string;
+  intSecuritySettings: string;
+  intRiskCompliance: string;
+  intOperationsReports: string;
+  intAllSystemLogs: string;
+  intCrmAuditLogs: string;
+  intPlatformSettings: string;
+  intCrmSettings: string;
 }
 
 const EN: CrmStrings = {
@@ -134,6 +159,31 @@ const EN: CrmStrings = {
   searchCustomers: 'Search customer ID, username, or email...',
   viewProfile: 'View Profile',
   noRecords: 'No records found.',
+  intOverview: 'Overview',
+  intCrmDashboard: 'CRM Dashboard',
+  intCrmAnalytics: 'CRM Analytics',
+  intAllPlayers: 'All Customers',
+  intNewCustomers: 'New Customers',
+  intCustomer360: 'Customer 360°',
+  intCustomerActivity: 'Customer Activity',
+  intCustomerGroups: 'Customer Groups',
+  intAdminAccounts: 'Administrator Accounts',
+  intStaffAssignments: 'Staff Assignment & Tasks',
+  intStandardView: 'Standard Operations',
+  intCrmFinancialReports: 'CRM Financial Reports',
+  intAllTickets: 'All Tickets',
+  intOpenTickets: 'Open Tickets',
+  intAssignedTickets: 'Assigned Tickets',
+  intResolvedTickets: 'Resolved Tickets',
+  intCustomerNotes: 'Customer Notes',
+  intStaffTasks: 'Staff Tasks',
+  intSecuritySettings: 'Security Settings',
+  intRiskCompliance: 'Risk & Compliance',
+  intOperationsReports: 'Operations & Category Reports',
+  intAllSystemLogs: 'All System Logs',
+  intCrmAuditLogs: 'CRM Audit Logs',
+  intPlatformSettings: 'Platform Settings',
+  intCrmSettings: 'CRM Settings',
 };
 
 const ZH: CrmStrings = {
@@ -202,6 +252,31 @@ const ZH: CrmStrings = {
   searchCustomers: '搜索客户 ID、用户名或邮箱...',
   viewProfile: '查看档案',
   noRecords: '暂无记录。',
+  intOverview: '总览',
+  intCrmDashboard: 'CRM 仪表板',
+  intCrmAnalytics: 'CRM 分析',
+  intAllPlayers: '全部客户',
+  intNewCustomers: '新注册客户',
+  intCustomer360: '客户 360°',
+  intCustomerActivity: '客户活动',
+  intCustomerGroups: '客户分组',
+  intAdminAccounts: '管理员账户',
+  intStaffAssignments: '客服分配与任务',
+  intStandardView: '标准业务管理',
+  intCrmFinancialReports: 'CRM 财务报表',
+  intAllTickets: '全部工单',
+  intOpenTickets: '待处理工单',
+  intAssignedTickets: '已分配工单',
+  intResolvedTickets: '已解决工单',
+  intCustomerNotes: '客户备注',
+  intStaffTasks: '客服任务',
+  intSecuritySettings: '安全设置',
+  intRiskCompliance: '风险与合规',
+  intOperationsReports: '运营与分类报表',
+  intAllSystemLogs: '全部系统日志',
+  intCrmAuditLogs: 'CRM 审计日志',
+  intPlatformSettings: '平台设置',
+  intCrmSettings: 'CRM 设置',
 };
 
 const KM: CrmStrings = {
@@ -270,6 +345,31 @@ const KM: CrmStrings = {
   searchCustomers: 'ស្វែងរក ID អតិថិជន ឈ្មោះ ឬអ៊ីមែល...',
   viewProfile: 'មើលប្រវត្តិរូប',
   noRecords: 'មិនមានទិន្នន័យទេ។',
+  intOverview: 'ទិដ្ឋភាពទូទៅ',
+  intCrmDashboard: 'ផ្ទាំងគ្រប់គ្រង CRM',
+  intCrmAnalytics: 'ការវិភាគ CRM',
+  intAllPlayers: 'អតិថិជនទាំងអស់',
+  intNewCustomers: 'អតិថិជនថ្មី',
+  intCustomer360: 'អតិថិជន 360°',
+  intCustomerActivity: 'សកម្មភាពអតិថិជន',
+  intCustomerGroups: 'ក្រុមអតិថិជន',
+  intAdminAccounts: 'គណនីអ្នកគ្រប់គ្រង',
+  intStaffAssignments: 'ការចាត់តាំងបុគ្គលិក និងកិច្ចការ',
+  intStandardView: 'ប្រតិបត្តិការស្តង់ដារ',
+  intCrmFinancialReports: 'របាយការណ៍ហិរញ្ញវត្ថុ CRM',
+  intAllTickets: 'សំបុត្រទាំងអស់',
+  intOpenTickets: 'សំបុត្រកំពុងបើក',
+  intAssignedTickets: 'សំបុត្របានចាត់តាំង',
+  intResolvedTickets: 'សំបុត្របានដោះស្រាយ',
+  intCustomerNotes: 'កំណត់ត្រាអតិថិជន',
+  intStaffTasks: 'កិច្ចការបុគ្គលិក',
+  intSecuritySettings: 'ការកំណត់សុវត្ថិភាព',
+  intRiskCompliance: 'ហានិភ័យ និងអនុលោមភាព',
+  intOperationsReports: 'របាយការណ៍ប្រតិបត្តិការ និងប្រភេទ',
+  intAllSystemLogs: 'កំណត់ហេតុប្រព័ន្ធទាំងអស់',
+  intCrmAuditLogs: 'កំណត់ហេតុសវនកម្ម CRM',
+  intPlatformSettings: 'ការកំណត់វេទិកា',
+  intCrmSettings: 'ការកំណត់ CRM',
 };
 
 const MAP: Record<AdminLang, CrmStrings> = { en: EN, 'zh-CN': ZH, km: KM };

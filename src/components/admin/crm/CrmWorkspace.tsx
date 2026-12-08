@@ -123,18 +123,28 @@ export function CrmWorkspace({
   currentUserRole,
   onNavigateModule,
   onNotify,
+  hideAssistantSidebar = false,
+  initialCustomerId = null,
 }: {
   moduleId: CrmModuleId;
   adminLang: AdminLang;
   currentUserRole: string;
   onNavigateModule: (id: CrmModuleId) => void;
   onNotify: (msg: string, isError?: boolean) => void;
+  hideAssistantSidebar?: boolean;
+  initialCustomerId?: number | null;
 }) {
   const s = crmT(adminLang);
   const canWrite = currentUserRole !== 'read_only';
   const isSuperAdmin = currentUserRole === 'super_admin';
 
-  const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(initialCustomerId);
+
+  useEffect(() => {
+    if (initialCustomerId != null) {
+      setSelectedCustomerId(initialCustomerId);
+    }
+  }, [initialCustomerId]);
   const [overview, setOverview] = useState<any>(null);
   const [customers, setCustomers] = useState<any[]>([]);
   const [customerTotal, setCustomerTotal] = useState(0);
@@ -368,6 +378,7 @@ export function CrmWorkspace({
         staffList={staffList}
         canWrite={canWrite}
         onNotify={onNotify}
+        hideAssistantSidebar={hideAssistantSidebar}
       />
     );
   }
@@ -501,7 +512,7 @@ export function CrmWorkspace({
       {/* CRM DASHBOARD */}
       {moduleId === 'crm_dashboard' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          <div className={`${prefs.showAssistant ? 'xl:col-span-9' : 'xl:col-span-12'} space-y-5`}>
+          <div className={`${!hideAssistantSidebar && prefs.showAssistant ? 'xl:col-span-9' : 'xl:col-span-12'} space-y-5`}>
             {prefs.showKpis && (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                 {[
@@ -590,7 +601,7 @@ export function CrmWorkspace({
             )}
           </div>
 
-          {prefs.showAssistant && (
+          {!hideAssistantSidebar && prefs.showAssistant && (
             <div className="xl:col-span-3">
               <CrmAssistantPanel
                 adminLang={adminLang}

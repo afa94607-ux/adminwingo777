@@ -10,6 +10,46 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../../lib/api';
 import { at, type AdminLang } from './adminI18n';
+import { CrmWorkspace } from './crm/CrmWorkspace';
+import { crmT } from './crm/crmI18n';
+
+function FinanceTabHeader({
+  adminLang,
+  tab,
+  onChange,
+}: {
+  adminLang: AdminLang;
+  tab: 'standard' | 'crm';
+  onChange: (next: 'standard' | 'crm') => void;
+}) {
+  const s = crmT(adminLang);
+  return (
+    <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+      <button
+        type="button"
+        onClick={() => onChange('standard')}
+        className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+          tab === 'standard'
+            ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+            : 'text-slate-600 hover:bg-slate-100'
+        }`}
+      >
+        {s.intStandardView}
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange('crm')}
+        className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+          tab === 'crm'
+            ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+            : 'text-slate-600 hover:bg-slate-100'
+        }`}
+      >
+        {s.intCrmFinancialReports}
+      </button>
+    </div>
+  );
+}
 
 // =========================================================================
 // MODULE 9: WALLET MANAGEMENT & AUDITABLE ADJUSTMENTS
@@ -84,9 +124,22 @@ export function AdminWalletsModule({
   };
 
   const canAdjust = ['super_admin', 'finance'].includes(currentUserRole);
+  const [finTab, setFinTab] = useState<'standard' | 'crm'>('standard');
 
   return (
     <div className="space-y-4">
+      <FinanceTabHeader adminLang={adminLang} tab={finTab} onChange={setFinTab} />
+      {finTab === 'crm' ? (
+        <CrmWorkspace
+          moduleId="crm_financial_reports"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
@@ -271,6 +324,8 @@ export function AdminWalletsModule({
           </form>
         </div>
       )}
+        </>
+      )}
     </div>
   );
 }
@@ -313,9 +368,22 @@ export function AdminDepositsModule({
   };
 
   const canAct = ['super_admin', 'finance'].includes(currentUserRole);
+  const [finTab, setFinTab] = useState<'standard' | 'crm'>('standard');
 
   return (
     <div className="space-y-4">
+      <FinanceTabHeader adminLang={adminLang} tab={finTab} onChange={setFinTab} />
+      {finTab === 'crm' ? (
+        <CrmWorkspace
+          moduleId="crm_financial_reports"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       <div className="flex flex-wrap gap-1.5 text-xs">
         {['all', 'pending', 'awaiting_verification', 'completed', 'rejected', 'refunded'].map((s) => (
           <button
@@ -420,6 +488,8 @@ export function AdminDepositsModule({
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
@@ -508,9 +578,22 @@ export function AdminWithdrawalsModule({
   };
 
   const canAct = ['super_admin', 'finance'].includes(currentUserRole);
+  const [finTab, setFinTab] = useState<'standard' | 'crm'>('standard');
 
   return (
     <div className="space-y-4">
+      <FinanceTabHeader adminLang={adminLang} tab={finTab} onChange={setFinTab} />
+      {finTab === 'crm' ? (
+        <CrmWorkspace
+          moduleId="crm_financial_reports"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5 text-xs">
           {['all', 'pending', 'approved', 'processing', 'completed', 'rejected', 'failed'].map((s) => (
@@ -928,6 +1011,8 @@ export function AdminWithdrawalsModule({
           </div>
         </div>
       )}
+        </>
+      )}
     </div>
   );
 }
@@ -937,11 +1022,19 @@ export function AdminWithdrawalsModule({
 // =========================================================================
 export function AdminLedgerModule({
   adminLang,
+  currentUserRole = 'super_admin',
+  initialSubTab = 'standard',
   onNotify,
 }: {
   adminLang: AdminLang;
+  currentUserRole?: string;
+  initialSubTab?: 'standard' | 'crm';
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
+  const [finTab, setFinTab] = useState<'standard' | 'crm'>(initialSubTab);
+  useEffect(() => {
+    setFinTab(initialSubTab);
+  }, [initialSubTab]);
   const [items, setItems] = useState<any[]>([]);
   const [type, setType] = useState('all');
   const [search, setSearch] = useState('');
@@ -959,6 +1052,18 @@ export function AdminLedgerModule({
 
   return (
     <div className="space-y-4">
+      <FinanceTabHeader adminLang={adminLang} tab={finTab} onChange={setFinTab} />
+      {finTab === 'crm' ? (
+        <CrmWorkspace
+          moduleId="crm_financial_reports"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-wrap items-center gap-2.5 text-xs">
         <select
           value={type}
@@ -1046,6 +1151,8 @@ export function AdminLedgerModule({
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

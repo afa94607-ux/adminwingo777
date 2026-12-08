@@ -18,21 +18,35 @@ import {
   Settings,
   BarChart3,
   Wallet,
+  ScanFace,
 } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../../lib/api';
 import { at, type AdminLang } from './adminI18n';
 import { AdminDashboardFinancialReports } from './AdminDashboardFinancialReports';
+import { CrmWorkspace } from './crm/CrmWorkspace';
+import { crmT } from './crm/crmI18n';
 
 // =========================================================================
 // MODULE 1: DASHBOARD
 // =========================================================================
 export function AdminDashboardModule({
   adminLang,
+  currentUserRole = 'super_admin',
+  initialSubTab = 'overview',
   onNavigate,
+  onNotify = () => {},
 }: {
   adminLang: AdminLang;
+  currentUserRole?: string;
+  initialSubTab?: 'overview' | 'crm_dashboard' | 'crm_analytics';
   onNavigate: (tab: string) => void;
+  onNotify?: (msg: string, isError?: boolean) => void;
 }) {
+  const s = crmT(adminLang);
+  const [subTab, setSubTab] = useState<'overview' | 'crm_dashboard' | 'crm_analytics'>(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [data, setData] = useState<any>(null);
   const [txType, setTxType] = useState('all');
   const [txSearch, setTxSearch] = useState('');
@@ -98,6 +112,44 @@ export function AdminDashboardModule({
 
   return (
     <div className="space-y-5">
+      <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+        {(
+          [
+            ['overview', s.intOverview],
+            ['crm_dashboard', s.intCrmDashboard],
+            ['crm_analytics', s.intCrmAnalytics],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSubTab(id)}
+            className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+              subTab === id
+                ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {subTab !== 'overview' ? (
+        <CrmWorkspace
+          moduleId={subTab === 'crm_analytics' ? 'crm_analytics' : 'crm_dashboard'}
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={(id) => {
+            if (id === 'crm_analytics') setSubTab('crm_analytics');
+            else if (id === 'crm_dashboard') setSubTab('crm_dashboard');
+            else onNavigate(id);
+          }}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       {/* 4 KPI Cards matching Screenshot #2 */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs">
@@ -355,6 +407,8 @@ export function AdminDashboardModule({
         lastUpdated={lastUpdated}
         onRefresh={loadReports}
       />
+        </>
+      )}
     </div>
   );
 }
@@ -364,11 +418,26 @@ export function AdminDashboardModule({
 // =========================================================================
 export function AdminPlayersModule({
   adminLang,
+  currentUserRole = 'super_admin',
+  initialSubTab = 'all',
+  initialCustomerId = null,
   onNotify,
 }: {
   adminLang: AdminLang;
+  currentUserRole?: string;
+  initialSubTab?: 'all' | 'new' | '360' | 'activity' | 'groups';
+  initialCustomerId?: number | null;
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
+  const s = crmT(adminLang);
+  const [subTab, setSubTab] = useState<'all' | 'new' | '360' | 'activity' | 'groups'>(initialSubTab);
+  const [selected360Id, setSelected360Id] = useState<number | null>(initialCustomerId);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+  useEffect(() => {
+    if (initialCustomerId != null) setSelected360Id(initialCustomerId);
+  }, [initialCustomerId]);
   const [players, setPlayers] = useState<any[]>([]);
   const [pendingPlayers, setPendingPlayers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -537,6 +606,56 @@ export function AdminPlayersModule({
 
   return (
     <div className="space-y-5">
+      <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+        {(
+          [
+            ['all', s.intAllPlayers],
+            ['new', s.intNewCustomers],
+            ['360', s.intCustomer360],
+            ['activity', s.intCustomerActivity],
+            ['groups', s.intCustomerGroups],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSubTab(id)}
+            className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+              subTab === id
+                ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {subTab !== 'all' ? (
+        <CrmWorkspace
+          moduleId={
+            subTab === 'new'
+              ? 'crm_new_customers'
+              : subTab === '360'
+                ? 'crm_customer_360'
+                : subTab === 'activity'
+                  ? 'crm_activity'
+                  : 'crm_groups'
+          }
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          initialCustomerId={selected360Id}
+          onNavigateModule={(id) => {
+            if (id === 'crm_customer_360') setSubTab('360');
+            else if (id === 'crm_new_customers') setSubTab('new');
+            else if (id === 'crm_activity') setSubTab('activity');
+            else if (id === 'crm_groups') setSubTab('groups');
+          }}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       {/* 4 Summary KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
@@ -802,6 +921,17 @@ export function AdminPlayersModule({
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
+                          onClick={() => {
+                            setSelected360Id(p.id);
+                            setSubTab('360');
+                          }}
+                          title={s.intCustomer360}
+                          className="p-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#D92D20]"
+                        >
+                          <ScanFace className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleViewDetails(p.id)}
                           title={at(adminLang, 'details')}
                           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
@@ -992,6 +1122,8 @@ export function AdminPlayersModule({
           </div>
         </div>
       )}
+        </>
+      )}
     </div>
   );
 }
@@ -1002,12 +1134,19 @@ export function AdminPlayersModule({
 export function AdminStaffModule({
   adminLang,
   currentUserRole,
+  initialSubTab = 'accounts',
   onNotify,
 }: {
   adminLang: AdminLang;
   currentUserRole: string;
+  initialSubTab?: 'accounts' | 'assignments';
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
+  const s = crmT(adminLang);
+  const [subTab, setSubTab] = useState<'accounts' | 'assignments'>(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [admins, setAdmins] = useState<any[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({
@@ -1058,6 +1197,39 @@ export function AdminStaffModule({
 
   return (
     <div className="space-y-4">
+      <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+        {(
+          [
+            ['accounts', s.intAdminAccounts],
+            ['assignments', s.intStaffAssignments],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSubTab(id)}
+            className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+              subTab === id
+                ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {subTab === 'assignments' ? (
+        <CrmWorkspace
+          moduleId="crm_assignments"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       <div className="flex items-center justify-between">
         <div className="text-xs text-slate-500">
           Public administrator registration is strictly disabled. Only Super Administrators can create or modify staff accounts.
@@ -1185,6 +1357,8 @@ export function AdminStaffModule({
             </div>
           </form>
         </div>
+      )}
+        </>
       )}
     </div>
   );

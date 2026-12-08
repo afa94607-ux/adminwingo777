@@ -36,12 +36,14 @@ export function CrmCustomer360View({
   staffList,
   canWrite,
   onNotify,
+  hideAssistantSidebar = false,
 }: {
   adminLang: AdminLang;
   customerId: number | null;
   staffList: any[];
   canWrite: boolean;
   onNotify: (msg: string, isError?: boolean) => void;
+  hideAssistantSidebar?: boolean;
 }) {
   const s = crmT(adminLang);
   const [data, setData] = useState<any>(null);
@@ -662,12 +664,14 @@ export function CrmCustomer360View({
         {/* RIGHT PANEL: Collapsible CRM Assistant + Follow-up Tasks */}
         {assistantOpen && (
           <div className="xl:col-span-3 space-y-4">
-            <CrmAssistantPanel
-              adminLang={adminLang}
-              customerId={customerId}
-              alerts={alerts}
-              onCollapse={() => setAssistantOpen(false)}
-            />
+            {!hideAssistantSidebar && (
+              <CrmAssistantPanel
+                adminLang={adminLang}
+                customerId={customerId}
+                alerts={alerts}
+                onCollapse={() => setAssistantOpen(false)}
+              />
+            )}
 
             <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 space-y-3 text-xs">
               <div className="font-bold text-slate-800 flex items-center gap-1.5">

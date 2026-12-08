@@ -32,15 +32,8 @@ import {
   CheckCircle2,
   AlertCircle,
   Bot,
-  Activity,
-  Tags,
-  Ticket,
-  ClipboardList,
-  StickyNote,
-  ShieldAlert,
-  TrendingUp,
-  UserPlus,
-  ScanFace,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
@@ -81,7 +74,8 @@ import {
 } from './admin/AdminSystemModules';
 import { AdminMasterPanel } from './admin/AdminMasterPanel';
 import { AdminResultManagementPanel } from './admin/AdminResultManagementPanel';
-import { CrmWorkspace, type CrmModuleId } from './admin/crm/CrmWorkspace';
+import { CrmAssistantPanel } from './admin/crm/CrmAssistantPanel';
+import { crmT } from './admin/crm/crmI18n';
 
 type AdminModuleId =
   | 'dashboard'
@@ -107,8 +101,55 @@ type AdminModuleId =
   | 'reports'
   | 'settings'
   | 'security'
-  | 'audit'
-  | CrmModuleId;
+  | 'audit';
+
+interface SubTabState {
+  dashboard?: 'overview' | 'crm_dashboard' | 'crm_analytics';
+  players?: 'all' | 'new' | '360' | 'activity' | 'groups';
+  admins?: 'accounts' | 'assignments';
+  transactions?: 'standard' | 'crm';
+  support?: 'overview' | 'all' | 'open' | 'assigned' | 'resolved' | 'notes' | 'tasks';
+  reports?: 'operations' | 'analytics';
+  settings?: 'platform' | 'crm_settings';
+  security?: 'security' | 'compliance';
+  audit?: 'all' | 'crm';
+}
+
+const VALID_CORE_TABS = new Set<string>([
+  'dashboard',
+  'players',
+  'admins',
+  'master1',
+  'games',
+  'rounds',
+  'results',
+  'bet_orders',
+  'bet_history',
+  'wallets',
+  'deposits',
+  'withdrawals',
+  'transactions',
+  'agents',
+  'referrals',
+  'commissions',
+  'gift_codes',
+  'promotions',
+  'support',
+  'announcements',
+  'reports',
+  'settings',
+  'security',
+  'audit',
+]);
+
+function readInitialUrlTab(): string {
+  if (typeof window === 'undefined') return 'dashboard';
+  const params = new URLSearchParams(window.location.search);
+  const qTab = params.get('tab');
+  if (qTab) return qTab;
+  const hTab = window.location.hash.replace(/^#\/?/, '');
+  return hTab || 'dashboard';
+}
 
 interface NavGroup {
   groupKey: AdminKey;
@@ -168,36 +209,107 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'audit', labelKey: 'm_audit', icon: FileSearch },
     ],
   },
-  {
-    groupKey: 'grp_crm',
-    items: [
-      { id: 'crm_dashboard', labelKey: 'crm_dashboard', icon: LayoutDashboard },
-      { id: 'crm_customers', labelKey: 'crm_customers', icon: Users },
-      { id: 'crm_new_customers', labelKey: 'crm_new_customers', icon: UserPlus },
-      { id: 'crm_customer_360', labelKey: 'crm_customer_360', icon: ScanFace },
-      { id: 'crm_activity', labelKey: 'crm_activity', icon: Activity },
-      { id: 'crm_financial_reports', labelKey: 'crm_financial_reports', icon: ReceiptText },
-      { id: 'crm_groups', labelKey: 'crm_groups', icon: Tags },
-      { id: 'crm_support', labelKey: 'crm_support', icon: Headphones },
-      { id: 'crm_tickets', labelKey: 'crm_tickets', icon: Ticket },
-      { id: 'crm_assignments', labelKey: 'crm_assignments', icon: UserCheck },
-      { id: 'crm_tasks', labelKey: 'crm_tasks', icon: ClipboardList },
-      { id: 'crm_notes', labelKey: 'crm_notes', icon: StickyNote },
-      { id: 'crm_compliance', labelKey: 'crm_compliance', icon: ShieldAlert },
-      { id: 'crm_analytics', labelKey: 'crm_analytics', icon: TrendingUp },
-      { id: 'crm_assistant', labelKey: 'crm_assistant', icon: Bot },
-      { id: 'crm_audit', labelKey: 'crm_audit', icon: FileSearch },
-      { id: 'crm_settings', labelKey: 'crm_settings', icon: Settings },
-    ],
-  },
 ];
 
 export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
   const { user, language, setLanguage, logout } = useAuth();
   const [adminLang, setAdminLang] = useState<AdminLang>(() => resolveAdminLang(language));
   const [activeTab, setActiveTab] = useState<AdminModuleId>('dashboard');
+  const [subTabs, setSubTabs] = useState<SubTabState>({});
+  const [assistantDrawerOpen, setAssistantDrawerOpen] = useState(false);
+  const [assistantExpanded, setAssistantExpanded] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
+
+  const navigateTarget = useCallback((target: string) => {
+    // Backward-compatible mapping for all legacy crm_* routes
+    switch (target) {
+      case 'crm_dashboard':
+        setActiveTab('dashboard');
+        setSubTabs((p) => ({ ...p, dashboard: 'crm_dashboard' }));
+        break;
+      case 'crm_analytics':
+        setActiveTab('reports');
+        setSubTabs((p) => ({ ...p, reports: 'analytics' }));
+        break;
+      case 'crm_customers':
+        setActiveTab('players');
+        setSubTabs((p) => ({ ...p, players: 'all' }));
+        break;
+      case 'crm_new_customers':
+        setActiveTab('players');
+        setSubTabs((p) => ({ ...p, players: 'new' }));
+        break;
+      case 'crm_customer_360':
+        setActiveTab('players');
+        setSubTabs((p) => ({ ...p, players: '360' }));
+        break;
+      case 'crm_activity':
+        setActiveTab('players');
+        setSubTabs((p) => ({ ...p, players: 'activity' }));
+        break;
+      case 'crm_groups':
+        setActiveTab('players');
+        setSubTabs((p) => ({ ...p, players: 'groups' }));
+        break;
+      case 'crm_assignments':
+        setActiveTab('admins');
+        setSubTabs((p) => ({ ...p, admins: 'assignments' }));
+        break;
+      case 'crm_financial_reports':
+        setActiveTab('transactions');
+        setSubTabs((p) => ({ ...p, transactions: 'crm' }));
+        break;
+      case 'crm_support':
+        setActiveTab('support');
+        setSubTabs((p) => ({ ...p, support: 'overview' }));
+        break;
+      case 'crm_tickets':
+        setActiveTab('support');
+        setSubTabs((p) => ({ ...p, support: 'assigned' }));
+        break;
+      case 'crm_notes':
+        setActiveTab('support');
+        setSubTabs((p) => ({ ...p, support: 'notes' }));
+        break;
+      case 'crm_tasks':
+        setActiveTab('support');
+        setSubTabs((p) => ({ ...p, support: 'tasks' }));
+        break;
+      case 'crm_compliance':
+        setActiveTab('security');
+        setSubTabs((p) => ({ ...p, security: 'compliance' }));
+        break;
+      case 'crm_audit':
+        setActiveTab('audit');
+        setSubTabs((p) => ({ ...p, audit: 'crm' }));
+        break;
+      case 'crm_settings':
+        setActiveTab('settings');
+        setSubTabs((p) => ({ ...p, settings: 'crm_settings' }));
+        break;
+      case 'crm_assistant':
+        setAssistantDrawerOpen(true);
+        break;
+      default:
+        if (VALID_CORE_TABS.has(target)) {
+          setActiveTab(target as AdminModuleId);
+        }
+        break;
+    }
+    if (typeof window !== 'undefined' && target !== 'crm_assistant') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', target);
+      window.history.replaceState(null, '', url.toString());
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const initial = readInitialUrlTab();
+    if (initial && initial !== 'dashboard') {
+      navigateTarget(initial);
+    }
+  }, [navigateTarget]);
 
   // Change Password modal
   const [showPassModal, setShowPassModal] = useState(false);
@@ -289,6 +401,21 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
         </div>
 
         <div className="flex items-center gap-2.5">
+          {/* Compact CRM Assistant Drawer Trigger */}
+          <button
+            type="button"
+            onClick={() => setAssistantDrawerOpen((v) => !v)}
+            title={crmT(adminLang).assistantTitle}
+            className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              assistantDrawerOpen
+                ? 'bg-white text-[#D92D20] shadow-xs'
+                : 'bg-white/15 hover:bg-white/25 text-white'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">{crmT(adminLang).assistantTitle}</span>
+          </button>
+
           {/* EN | 中文 | ខ្មែរ Switcher */}
           <div className="inline-flex items-center rounded-lg border border-white/30 bg-black/15 p-0.5 text-xs font-semibold">
             {(
@@ -343,7 +470,7 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
       <div className="flex-1 flex relative">
         {/* Dark Slate #121826 Sidebar matching Screenshots #2–#4 */}
         <aside
-          className={`fixed lg:static inset-y-14 lg:inset-y-0 left-0 z-30 w-64 bg-[#121826] text-slate-300 flex flex-col border-r border-slate-800 transition-transform duration-200 ${
+          className={`fixed lg:sticky inset-y-14 lg:top-14 lg:h-[calc(100vh-3.5rem)] left-0 z-30 w-64 bg-[#121826] text-slate-300 flex flex-col border-r border-slate-800 transition-transform duration-200 ${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           }`}
         >
@@ -368,7 +495,7 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
                       key={item.id}
                       type="button"
                       onClick={() => {
-                        setActiveTab(item.id);
+                        navigateTarget(item.id);
                         setSidebarOpen(false);
                       }}
                       className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
@@ -432,13 +559,31 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
             </div>
           )}
 
-          {/* Render Active Module (1–23) */}
+          {/* Render Active Module (1–24, with integrated CRM) */}
           {activeTab === 'dashboard' && (
-            <AdminDashboardModule adminLang={adminLang} onNavigate={(t) => setActiveTab(t as AdminModuleId)} />
+            <AdminDashboardModule
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              initialSubTab={subTabs.dashboard || 'overview'}
+              onNavigate={navigateTarget}
+              onNotify={notify}
+            />
           )}
-          {activeTab === 'players' && <AdminPlayersModule adminLang={adminLang} onNotify={notify} />}
+          {activeTab === 'players' && (
+            <AdminPlayersModule
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              initialSubTab={subTabs.players || 'all'}
+              onNotify={notify}
+            />
+          )}
           {activeTab === 'admins' && (
-            <AdminStaffModule adminLang={adminLang} currentUserRole={user!.role} onNotify={notify} />
+            <AdminStaffModule
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              initialSubTab={subTabs.admins || 'accounts'}
+              onNotify={notify}
+            />
           )}
           {activeTab === 'master1' && (
             <AdminMasterPanel currentUserRole={user!.role} onNotify={notify} />
@@ -465,31 +610,105 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
           {activeTab === 'withdrawals' && (
             <AdminWithdrawalsModule adminLang={adminLang} currentUserRole={user!.role} onNotify={notify} />
           )}
-          {activeTab === 'transactions' && <AdminLedgerModule adminLang={adminLang} onNotify={notify} />}
+          {activeTab === 'transactions' && (
+            <AdminLedgerModule
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              initialSubTab={subTabs.transactions || 'standard'}
+              onNotify={notify}
+            />
+          )}
           {activeTab === 'agents' && <AdminAgentsModule adminLang={adminLang} onNotify={notify} />}
           {activeTab === 'referrals' && <AdminReferralsModule adminLang={adminLang} onNotify={notify} />}
           {activeTab === 'commissions' && <AdminCommissionsModule adminLang={adminLang} onNotify={notify} />}
           {activeTab === 'gift_codes' && <AdminGiftCodesModule adminLang={adminLang} onNotify={notify} />}
           {activeTab === 'promotions' && <AdminPromotionsModule adminLang={adminLang} onNotify={notify} />}
-          {activeTab === 'support' && <AdminSupportModule adminLang={adminLang} onNotify={notify} />}
-          {activeTab === 'announcements' && <AdminAnnouncementsModule adminLang={adminLang} onNotify={notify} />}
-          {activeTab === 'reports' && <AdminReportsModule adminLang={adminLang} onNotify={notify} />}
-          {activeTab === 'settings' && <AdminPlatformSettingsModule adminLang={adminLang} onNotify={notify} />}
-          {activeTab === 'security' && (
-            <AdminSecurityModule adminLang={adminLang} currentUserRole={user!.role} onNotify={notify} />
-          )}
-          {activeTab === 'audit' && <AdminAuditLogsModule adminLang={adminLang} onNotify={notify} />}
-          {activeTab.startsWith('crm_') && (
-            <CrmWorkspace
-              moduleId={activeTab as CrmModuleId}
+          {activeTab === 'support' && (
+            <AdminSupportModule
               adminLang={adminLang}
               currentUserRole={user!.role}
-              onNavigateModule={(id) => setActiveTab(id)}
+              initialSubTab={subTabs.support || 'all'}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'announcements' && <AdminAnnouncementsModule adminLang={adminLang} onNotify={notify} />}
+          {activeTab === 'reports' && (
+            <AdminReportsModule
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              initialSubTab={subTabs.reports || 'operations'}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'settings' && (
+            <AdminPlatformSettingsModule
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              initialSubTab={subTabs.settings || 'platform'}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'security' && (
+            <AdminSecurityModule
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              initialSubTab={subTabs.security || 'security'}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'audit' && (
+            <AdminAuditLogsModule
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              initialSubTab={subTabs.audit || 'all'}
               onNotify={notify}
             />
           )}
         </main>
       </div>
+
+      {/* Right-Side Collapsible / Expandable CRM Assistant Drawer */}
+      {assistantDrawerOpen && (
+        <div className="fixed inset-y-0 right-0 z-50 flex justify-end pointer-events-none">
+          <div
+            onClick={() => setAssistantDrawerOpen(false)}
+            className="fixed inset-0 bg-slate-950/35 pointer-events-auto"
+          />
+          <aside
+            className={`relative z-10 h-full bg-[#F4F6FA] border-l border-slate-200 shadow-2xl pointer-events-auto flex flex-col transition-all duration-200 ${
+              assistantExpanded ? 'w-screen max-w-2xl' : 'w-full max-w-sm sm:max-w-md'
+            }`}
+          >
+            <div className="h-12 px-4 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                <Bot className="w-4 h-4 text-[#D92D20]" />
+                <span>{crmT(adminLang).assistantTitle}</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setAssistantExpanded((e) => !e)}
+                  title={assistantExpanded ? crmT(adminLang).collapsePanel : crmT(adminLang).expandPanel}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600"
+                >
+                  {assistantExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssistantDrawerOpen(false)}
+                  title="Close"
+                  className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              <CrmAssistantPanel adminLang={adminLang} />
+            </div>
+          </aside>
+        </div>
+      )}
 
       {/* Change Password Modal */}
       {showPassModal && (

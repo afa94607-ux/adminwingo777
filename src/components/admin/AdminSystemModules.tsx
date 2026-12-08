@@ -13,17 +13,29 @@ import { apiFetch, formatCurrency } from '../../lib/api';
 import { at, type AdminLang } from './adminI18n';
 import { AdminDepositChannelsPanel } from './AdminDepositChannelsPanel';
 import { AdminVerificationProvidersPanel } from './AdminVerificationProvidersPanel';
+import { CrmWorkspace } from './crm/CrmWorkspace';
+import { crmT } from './crm/crmI18n';
 
 // =========================================================================
-// MODULE 18: CUSTOMER SERVICE (SUPPORT TICKETS)
+// MODULE 18: CUSTOMER SERVICE (SUPPORT TICKETS + INTEGRATED CRM)
 // =========================================================================
 export function AdminSupportModule({
   adminLang,
+  currentUserRole = 'super_admin',
+  initialSubTab = 'all',
   onNotify,
 }: {
   adminLang: AdminLang;
+  currentUserRole?: string;
+  initialSubTab?: 'overview' | 'all' | 'open' | 'assigned' | 'resolved' | 'notes' | 'tasks';
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
+  const crmStr = crmT(adminLang);
+  const [subTab, setSubTab] = useState<'overview' | 'all' | 'open' | 'assigned' | 'resolved' | 'notes' | 'tasks'>(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
   const [tickets, setTickets] = useState<any[]>([]);
   const [statusCounts, setStatusCounts] = useState({ all: 0, open: 0, in_progress: 0, resolved: 0, closed: 0 });
   const [statusFilter, setStatusFilter] = useState('all');
@@ -113,7 +125,100 @@ export function AdminSupportModule({
           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
           : 'bg-slate-100 text-slate-600 border-slate-200';
 
+  const switchSupportTab = (next: typeof subTab) => {
+    setSubTab(next);
+    if (next === 'all') setStatusFilter('all');
+    else if (next === 'open') setStatusFilter('open');
+    else if (next === 'resolved') setStatusFilter('resolved');
+  };
+
   return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+        {(
+          [
+            ['overview', crmStr.intOverview],
+            ['all', crmStr.intAllTickets],
+            ['open', crmStr.intOpenTickets],
+            ['assigned', crmStr.intAssignedTickets],
+            ['resolved', crmStr.intResolvedTickets],
+            ['notes', crmStr.intCustomerNotes],
+            ['tasks', crmStr.intStaffTasks],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => switchSupportTab(id)}
+            className={`px-3 py-1.5 rounded-xl font-semibold transition-colors ${
+              subTab === id
+                ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {subTab === 'overview' && (
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            {[
+              [crmStr.intAllTickets, statusCounts.all, 'text-slate-900'],
+              [crmStr.intOpenTickets, statusCounts.open, 'text-amber-700'],
+              ['In Progress', statusCounts.in_progress, 'text-blue-700'],
+              [crmStr.intResolvedTickets, statusCounts.resolved, 'text-emerald-700'],
+              ['Closed', statusCounts.closed, 'text-slate-600'],
+            ].map(([label, val, cls]) => (
+              <div key={String(label)} className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
+                <div className="text-[11px] font-semibold text-slate-500">{label}</div>
+                <div className={`mt-1 text-2xl font-display font-extrabold font-mono-num ${cls}`}>{val}</div>
+              </div>
+            ))}
+          </div>
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-slate-800">{crmStr.intAllTickets} ({tickets.length})</div>
+              <button
+                type="button"
+                onClick={() => switchSupportTab('all')}
+                className="text-[#D92D20] font-semibold hover:underline"
+              >
+                {crmStr.intAllTickets} →
+              </button>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {tickets.slice(0, 6).map((t) => (
+                <div key={t.id} className="py-2 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="font-mono-num font-bold">{t.ticketRef}</span> ·{' '}
+                    <span className="font-semibold">{t.subject}</span>
+                    <span className="text-slate-400 ml-2">({t.username || `User #${t.userId}`})</span>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${statusBadgeClass(t.status)}`}>
+                    {t.status}
+                  </span>
+                </div>
+              ))}
+              {tickets.length === 0 && <div className="py-6 text-center text-slate-400">{crmStr.noRecords}</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(subTab === 'assigned' || subTab === 'notes' || subTab === 'tasks') && (
+        <CrmWorkspace
+          moduleId={subTab === 'assigned' ? 'crm_tickets' : subTab === 'notes' ? 'crm_notes' : 'crm_tasks'}
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      )}
+
+      {(subTab === 'all' || subTab === 'open' || subTab === 'resolved') && (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
       {/* LEFT SIDE: Searchable Support Ticket List */}
       <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -276,6 +381,8 @@ export function AdminSupportModule({
         )}
       </div>
     </div>
+      )}
+    </div>
   );
 }
 
@@ -412,11 +519,20 @@ export function AdminAnnouncementsModule({
 // =========================================================================
 export function AdminReportsModule({
   adminLang,
+  currentUserRole = 'super_admin',
+  initialSubTab = 'operations',
   onNotify,
 }: {
   adminLang: AdminLang;
+  currentUserRole?: string;
+  initialSubTab?: 'operations' | 'analytics';
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
+  const crmStr = crmT(adminLang);
+  const [subTab, setSubTab] = useState<'operations' | 'analytics'>(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [report, setReport] = useState<any>(null);
@@ -462,6 +578,42 @@ export function AdminReportsModule({
 
   return (
     <div className="space-y-4">
+      <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+        <button
+          type="button"
+          onClick={() => setSubTab('operations')}
+          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+            subTab === 'operations'
+              ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {crmStr.intOperationsReports}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('analytics')}
+          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+            subTab === 'analytics'
+              ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {crmStr.intCrmAnalytics}
+        </button>
+      </div>
+
+      {subTab === 'analytics' ? (
+        <CrmWorkspace
+          moduleId="crm_analytics"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -553,6 +705,48 @@ export function AdminReportsModule({
           </table>
         </div>
       </div>
+
+      {/* Integrated CRM Report Categories */}
+      <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs space-y-3 text-xs">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Enterprise CRM Report Categories</h3>
+            <p className="text-[11px] text-slate-500">Authorized database reports with separated sandbox/real-money accounting</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubTab('analytics')}
+            className="h-8 px-3 rounded-lg bg-[#D92D20] text-white font-semibold"
+          >
+            Open {crmStr.intCrmAnalytics}
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {[
+            ['Customer Reports', 'Registration cohorts, status & verification segmentation'],
+            ['Financial Reports', 'Net cash flow & sandbox/real payout reconciliation'],
+            ['Deposit Reports', 'Completed & pending deposit breakdowns by channel'],
+            ['Withdrawal Reports', 'USDT TRC20 & Bank Transfer requests & review times'],
+            ['Customer Activity Reports', 'Session, login & account action audit timelines'],
+            ['Customer Support Reports', 'Open, in-progress, resolved tickets & response metrics'],
+            ['Staff Performance Reports', 'Staff ticket assignments & follow-up task completion'],
+            ['Verification Reports', 'Verified vs pending verification accounts'],
+            ['Compliance Reports', 'Self-exclusion, protection alerts & responsible-play limits'],
+          ].map(([title, desc]) => (
+            <button
+              key={title}
+              type="button"
+              onClick={() => setSubTab('analytics')}
+              className="text-left p-3 rounded-xl border border-slate-200 hover:border-orange-300 hover:bg-orange-50/40 transition-colors"
+            >
+              <div className="font-bold text-slate-800">{title}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">{desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+        </>
+      )}
     </div>
   );
 }
@@ -562,11 +756,20 @@ export function AdminReportsModule({
 // =========================================================================
 export function AdminPlatformSettingsModule({
   adminLang,
+  currentUserRole = 'super_admin',
+  initialSubTab = 'platform',
   onNotify,
 }: {
   adminLang: AdminLang;
+  currentUserRole?: string;
+  initialSubTab?: 'platform' | 'crm_settings';
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
+  const crmStr = crmT(adminLang);
+  const [subTab, setSubTab] = useState<'platform' | 'crm_settings'>(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [settings, setSettings] = useState<any>(null);
   const [channels, setChannels] = useState<any[]>([]);
   const [rail, setRail] = useState<any>({
@@ -627,6 +830,42 @@ export function AdminPlatformSettingsModule({
 
   return (
     <div className="space-y-5 text-xs">
+      <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+        <button
+          type="button"
+          onClick={() => setSubTab('platform')}
+          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+            subTab === 'platform'
+              ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {crmStr.intPlatformSettings}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('crm_settings')}
+          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+            subTab === 'crm_settings'
+              ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {crmStr.intCrmSettings}
+        </button>
+      </div>
+
+      {subTab === 'crm_settings' ? (
+        <CrmWorkspace
+          moduleId="crm_settings"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       {/* Honest Verification Provider Status */}
       <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs space-y-3">
         <h3 className="text-sm font-display font-bold text-slate-900">
@@ -809,6 +1048,8 @@ export function AdminPlatformSettingsModule({
           {saving ? '...' : at(adminLang, 'save')}
         </button>
       </div>
+        </>
+      )}
     </div>
   );
 }
@@ -819,12 +1060,19 @@ export function AdminPlatformSettingsModule({
 export function AdminSecurityModule({
   adminLang,
   currentUserRole,
+  initialSubTab = 'security',
   onNotify,
 }: {
   adminLang: AdminLang;
   currentUserRole: string;
+  initialSubTab?: 'security' | 'compliance';
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
+  const crmStr = crmT(adminLang);
+  const [subTab, setSubTab] = useState<'security' | 'compliance'>(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [policy, setPolicy] = useState<any>(null);
   const [sessionsList, setSessionsList] = useState<any[]>([]);
 
@@ -866,6 +1114,42 @@ export function AdminSecurityModule({
 
   return (
     <div className="space-y-5 text-xs">
+      <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+        <button
+          type="button"
+          onClick={() => setSubTab('security')}
+          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+            subTab === 'security'
+              ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {crmStr.intSecuritySettings}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('compliance')}
+          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+            subTab === 'compliance'
+              ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {crmStr.intRiskCompliance}
+        </button>
+      </div>
+
+      {subTab === 'compliance' ? (
+        <CrmWorkspace
+          moduleId="crm_compliance"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       {policy && (
         <form onSubmit={savePolicy} className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -961,6 +1245,8 @@ export function AdminSecurityModule({
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
@@ -970,11 +1256,21 @@ export function AdminSecurityModule({
 // =========================================================================
 export function AdminAuditLogsModule({
   adminLang,
+  currentUserRole = 'super_admin',
+  initialSubTab = 'all',
   onNotify,
 }: {
   adminLang: AdminLang;
+  currentUserRole?: string;
+  initialSubTab?: 'all' | 'crm';
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
+  const crmStr = crmT(adminLang);
+  const [subTab, setSubTab] = useState<'all' | 'crm'>(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+  const [category, setCategory] = useState('all');
   const [items, setItems] = useState<any[]>([]);
   const [search, setSearch] = useState('');
 
@@ -988,9 +1284,60 @@ export function AdminAuditLogsModule({
     load().catch((e) => onNotify(e?.message || 'Unable to load audit logs', true));
   }, [load, onNotify]);
 
+  const filteredItems = items.filter((l) => {
+    const act = String(l.action || '').toLowerCase();
+    if (category === 'all') return true;
+    if (category === 'admin') return act.startsWith('admin.');
+    if (category === 'customer') return act.includes('player') || act.includes('user');
+    if (category === 'crm') return act.includes('crm.');
+    if (category === 'finance') return act.includes('finance') || act.includes('wallet') || act.includes('deposit') || act.includes('withdrawal');
+    if (category === 'support') return act.includes('support') || act.includes('ticket');
+    if (category === 'staff') return act.includes('assign') || act.includes('task');
+    if (category === 'security') return act.includes('security') || act.includes('session') || act.includes('password');
+    if (category === 'export') return act.includes('export');
+    return true;
+  });
+
   return (
     <div className="space-y-4">
-      <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex gap-2 text-xs">
+      <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs inline-flex flex-wrap gap-1 text-xs">
+        <button
+          type="button"
+          onClick={() => setSubTab('all')}
+          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+            subTab === 'all'
+              ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {crmStr.intAllSystemLogs}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('crm')}
+          className={`px-3.5 py-2 rounded-xl font-semibold transition-colors ${
+            subTab === 'crm'
+              ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {crmStr.intCrmAuditLogs}
+        </button>
+      </div>
+
+      {subTab === 'crm' ? (
+        <CrmWorkspace
+          moduleId="crm_audit"
+          adminLang={adminLang}
+          currentUserRole={currentUserRole}
+          hideAssistantSidebar
+          onNavigateModule={() => {}}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
+      <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2.5 text-xs">
+        <div className="flex gap-2">
         <div className="relative flex-1">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
           <input
@@ -1008,6 +1355,33 @@ export function AdminAuditLogsModule({
         >
           {at(adminLang, 'search')}
         </button>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            ['all', 'All'],
+            ['admin', 'Admin Actions'],
+            ['customer', 'Customer Mgmt'],
+            ['crm', 'CRM Actions'],
+            ['finance', 'Financial Reports'],
+            ['support', 'Support Tickets'],
+            ['staff', 'Staff Assignments'],
+            ['security', 'Security Actions'],
+            ['export', 'Report Exports'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setCategory(id)}
+              className={`px-2.5 py-1 rounded-lg font-semibold ${
+                category === id
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -1023,14 +1397,14 @@ export function AdminAuditLogsModule({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {items.length === 0 ? (
+              {filteredItems.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-10 text-center text-slate-400">
                     {at(adminLang, 'no_records')}
                   </td>
                 </tr>
               ) : (
-                items.map((l) => (
+                filteredItems.map((l) => (
                   <tr key={l.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-4 font-mono-num text-slate-500 whitespace-nowrap">
                       {new Date(l.createdAt).toLocaleString()}
@@ -1052,6 +1426,8 @@ export function AdminAuditLogsModule({
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
