@@ -339,7 +339,7 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
         adminLang={adminLang}
         onChangeAdminLang={handleAdminLangChange}
         onExitAdmin={onExitAdmin}
-        onAuthenticated={() => setActiveTab('dashboard')}
+        onAuthenticated={() => navigateTarget(readInitialUrlTab())}
       />
     );
   }
