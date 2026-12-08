@@ -13,7 +13,7 @@ export interface AuthenticatedRequest extends Request {
   authMethod?: 'firebase' | 'session';
 }
 
-export const ADMIN_ROLES = new Set(['super_admin', 'admin', 'finance', 'support']);
+export const ADMIN_ROLES = new Set(['super_admin', 'admin', 'finance', 'support', 'compliance', 'read_only']);
 
 export async function getOrCreateFirebaseUser(decoded: {
   uid: string;

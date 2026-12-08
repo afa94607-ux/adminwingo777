@@ -31,6 +31,16 @@ import {
   ChevronLeft,
   CheckCircle2,
   AlertCircle,
+  Bot,
+  Activity,
+  Tags,
+  Ticket,
+  ClipboardList,
+  StickyNote,
+  ShieldAlert,
+  TrendingUp,
+  UserPlus,
+  ScanFace,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
@@ -71,6 +81,7 @@ import {
 } from './admin/AdminSystemModules';
 import { AdminMasterPanel } from './admin/AdminMasterPanel';
 import { AdminResultManagementPanel } from './admin/AdminResultManagementPanel';
+import { CrmWorkspace, type CrmModuleId } from './admin/crm/CrmWorkspace';
 
 type AdminModuleId =
   | 'dashboard'
@@ -96,7 +107,8 @@ type AdminModuleId =
   | 'reports'
   | 'settings'
   | 'security'
-  | 'audit';
+  | 'audit'
+  | CrmModuleId;
 
 interface NavGroup {
   groupKey: AdminKey;
@@ -154,6 +166,28 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'settings', labelKey: 'm_settings', icon: Settings },
       { id: 'security', labelKey: 'm_security', icon: Lock },
       { id: 'audit', labelKey: 'm_audit', icon: FileSearch },
+    ],
+  },
+  {
+    groupKey: 'grp_crm',
+    items: [
+      { id: 'crm_dashboard', labelKey: 'crm_dashboard', icon: LayoutDashboard },
+      { id: 'crm_customers', labelKey: 'crm_customers', icon: Users },
+      { id: 'crm_new_customers', labelKey: 'crm_new_customers', icon: UserPlus },
+      { id: 'crm_customer_360', labelKey: 'crm_customer_360', icon: ScanFace },
+      { id: 'crm_activity', labelKey: 'crm_activity', icon: Activity },
+      { id: 'crm_financial_reports', labelKey: 'crm_financial_reports', icon: ReceiptText },
+      { id: 'crm_groups', labelKey: 'crm_groups', icon: Tags },
+      { id: 'crm_support', labelKey: 'crm_support', icon: Headphones },
+      { id: 'crm_tickets', labelKey: 'crm_tickets', icon: Ticket },
+      { id: 'crm_assignments', labelKey: 'crm_assignments', icon: UserCheck },
+      { id: 'crm_tasks', labelKey: 'crm_tasks', icon: ClipboardList },
+      { id: 'crm_notes', labelKey: 'crm_notes', icon: StickyNote },
+      { id: 'crm_compliance', labelKey: 'crm_compliance', icon: ShieldAlert },
+      { id: 'crm_analytics', labelKey: 'crm_analytics', icon: TrendingUp },
+      { id: 'crm_assistant', labelKey: 'crm_assistant', icon: Bot },
+      { id: 'crm_audit', labelKey: 'crm_audit', icon: FileSearch },
+      { id: 'crm_settings', labelKey: 'crm_settings', icon: Settings },
     ],
   },
 ];
@@ -445,6 +479,15 @@ export function AdminPanel({ onExitAdmin }: { onExitAdmin?: () => void }) {
             <AdminSecurityModule adminLang={adminLang} currentUserRole={user!.role} onNotify={notify} />
           )}
           {activeTab === 'audit' && <AdminAuditLogsModule adminLang={adminLang} onNotify={notify} />}
+          {activeTab.startsWith('crm_') && (
+            <CrmWorkspace
+              moduleId={activeTab as CrmModuleId}
+              adminLang={adminLang}
+              currentUserRole={user!.role}
+              onNavigateModule={(id) => setActiveTab(id)}
+              onNotify={notify}
+            />
+          )}
         </main>
       </div>
 

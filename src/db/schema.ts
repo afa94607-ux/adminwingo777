@@ -321,6 +321,7 @@ export const supportTickets = pgTable('support_tickets', {
   status: text('status').notNull().default('open'), // open | in_progress | resolved | closed
   assignedAdminId: integer('assigned_admin_id').references(() => users.id),
   internalNotes: text('internal_notes'),
+  resolutionDetails: text('resolution_details'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -500,3 +501,79 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   bankAccounts: many(bankAccounts),
   supportTickets: many(supportTickets),
 }));
+
+// =========================================================================
+// ENTERPRISE CRM TABLES
+// =========================================================================
+export const crmCustomerTags = pgTable('crm_customer_tags', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  tag: text('tag').notNull(),
+  category: text('category').notNull().default('custom'),
+  assignedByAdminId: integer('assigned_by_admin_id').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const crmCustomerAssignments = pgTable('crm_customer_assignments', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  assignedStaffId: integer('assigned_staff_id').references(() => users.id),
+  assignedByAdminId: integer('assigned_by_admin_id').references(() => users.id),
+  notes: text('notes'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const crmCustomerNotes = pgTable('crm_customer_notes', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  staffUserId: integer('staff_user_id').references(() => users.id),
+  staffName: text('staff_name').notNull(),
+  ticketId: integer('ticket_id').references(() => supportTickets.id, { onDelete: 'set null' }),
+  category: text('category').notNull().default('general'),
+  content: text('content').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const crmTasks = pgTable('crm_tasks', {
+  id: serial('id').primaryKey(),
+  taskRef: text('task_ref').notNull().unique(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  ticketId: integer('ticket_id').references(() => supportTickets.id, { onDelete: 'set null' }),
+  title: text('title').notNull(),
+  description: text('description'),
+  assignedStaffId: integer('assigned_staff_id').references(() => users.id),
+  createdByAdminId: integer('created_by_admin_id').references(() => users.id),
+  priority: text('priority').notNull().default('normal'),
+  status: text('status').notNull().default('open'),
+  dueAt: timestamp('due_at'),
+  completionNotes: text('completion_notes'),
+  completedAt: timestamp('completed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const crmDashboardPreferences = pgTable('crm_dashboard_preferences', {
+  id: serial('id').primaryKey(),
+  adminUserId: integer('admin_user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  prefsJson: jsonb('prefs_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const crmSettings = pgTable('crm_settings', {
+  id: serial('id').primaryKey(),
+  key: text('key').notNull().unique(),
+  valueJson: jsonb('value_json').notNull(),
+  updatedByUserId: integer('updated_by_user_id').references(() => users.id),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
