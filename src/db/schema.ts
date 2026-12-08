@@ -208,9 +208,26 @@ export const bankAccounts = pgTable('bank_accounts', {
   accountNumberMasked: text('account_number_masked').notNull(),
   routingCodeLabel: text('routing_code_label').notNull().default('IFSC'),
   routingCodeValue: text('routing_code_value').notNull(),
+  currency: text('currency').notNull().default('USD'),
+  additionalInfo: text('additional_info'),
   phoneNumber: text('phone_number').notNull(),
   isDefault: boolean('is_default').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const playerUsdtWallets = pgTable('player_usdt_wallets', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  cryptocurrency: text('cryptocurrency').notNull().default('USDT'),
+  network: text('network').notNull().default('TRON (TRC20)'),
+  walletAddressEncrypted: text('wallet_address_encrypted').notNull(),
+  walletAddressMasked: text('wallet_address_masked').notNull(),
+  verificationStatus: text('verification_status').notNull().default('verified'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 export const withdrawalRequests = pgTable('withdrawal_requests', {
@@ -219,15 +236,26 @@ export const withdrawalRequests = pgTable('withdrawal_requests', {
   userId: integer('user_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
-  bankAccountId: integer('bank_account_id')
-    .references(() => bankAccounts.id)
-    .notNull(),
+  method: text('method').notNull().default('bank_transfer'), // usdt_trc20 | bank_transfer
+  bankAccountId: integer('bank_account_id').references(() => bankAccounts.id),
+  usdtWalletId: integer('usdt_wallet_id').references(() => playerUsdtWallets.id),
+  destinationMasked: text('destination_masked'),
+  destinationSnapshotEncrypted: text('destination_snapshot_encrypted'),
   amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
-  status: text('status').notNull().default('pending'), // pending | approved | completed | rejected
+  feeAmount: numeric('fee_amount', { precision: 18, scale: 2 }).notNull().default('0.00'),
+  netAmount: numeric('net_amount', { precision: 18, scale: 2 }).notNull().default('0.00'),
+  currency: text('currency').notNull().default('USD'),
+  verificationStatus: text('verification_status').notNull().default('verified'),
+  isSandbox: boolean('is_sandbox').notNull().default(true),
+  status: text('status').notNull().default('pending'), // pending | approved | processing | completed | rejected | failed
   reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id),
   reviewNote: text('review_note'),
+  rejectionReason: text('rejection_reason'),
   payoutReference: text('payout_reference'),
+  settlementEvidenceJson: jsonb('settlement_evidence_json'),
+  processedAt: timestamp('processed_at'),
   completedAt: timestamp('completed_at'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

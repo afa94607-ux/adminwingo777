@@ -8,10 +8,12 @@ import {
   depositRequests,
   ledgerTransactions,
   platformSettings,
+  playerUsdtWallets,
   withdrawalRequests,
 } from '../../db/schema.ts';
 import {
   createRateLimiter,
+  decryptSensitive,
   encryptSensitive,
   generateRef,
   maskAccountNumber,
@@ -34,7 +36,12 @@ import {
   listDepositChannels,
   saveDepositProofFromBase64,
 } from '../depositChannels.ts';
-import { validateInternationalBankPayload, BLOCKED_BANK_COUNTRIES } from '../bankValidation.ts';
+import {
+  BLOCKED_BANK_COUNTRIES,
+  maskTronAddress,
+  validateInternationalBankPayload,
+  validateTronTrc20Address,
+} from '../bankValidation.ts';
 
 export const walletRouter = Router();
 
@@ -255,7 +262,7 @@ walletRouter.get('/summary', requireAuth, async (req: AuthenticatedRequest, res)
       .where(
         and(
           eq(withdrawalRequests.userId, req.authUser!.id),
-          sql`${withdrawalRequests.status} IN ('pending', 'approved')`
+          sql`${withdrawalRequests.status} IN ('pending', 'approved', 'processing')`
         )
       );
 
@@ -351,6 +358,7 @@ walletRouter.get('/payment-channels', requireAuth, async (_req, res) => {
   return res.json({
     depositProviderConfigured: activeChannels.length > 0,
     withdrawalProviderConfigured: withdrawalRail.configured && withdrawalRail.enabled,
+    sandboxWithdrawalEnabled: true,
     withdrawalRail,
     channels: activeChannels,
   });
@@ -540,6 +548,137 @@ const bankCountrySchema = z
   .transform((v) => v.toUpperCase())
   .refine((v) => v === 'GLOBAL' || /^[A-Z]{2}$/.test(v), 'Please select a valid ISO 3166-1 country code.');
 
+// Player Saved USDT (TRC20) Wallet Information (AES-256-GCM encrypted at rest)
+const FORBIDDEN_WALLET_KEYS = [
+  'privateKey',
+  'private_key',
+  'seedPhrase',
+  'seed_phrase',
+  'recoveryPhrase',
+  'recovery_phrase',
+  'mnemonic',
+  'walletPassword',
+  'wallet_password',
+];
+
+function hasForbiddenWalletKey(body: unknown): boolean {
+  if (!body || typeof body !== 'object') return false;
+  return FORBIDDEN_WALLET_KEYS.some((k) => k in (body as Record<string, unknown>));
+}
+
+walletRouter.get('/usdt-wallet', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const [walletRow] = await db
+      .select({
+        id: playerUsdtWallets.id,
+        cryptocurrency: playerUsdtWallets.cryptocurrency,
+        network: playerUsdtWallets.network,
+        walletAddressMasked: playerUsdtWallets.walletAddressMasked,
+        verificationStatus: playerUsdtWallets.verificationStatus,
+        createdAt: playerUsdtWallets.createdAt,
+        updatedAt: playerUsdtWallets.updatedAt,
+      })
+      .from(playerUsdtWallets)
+      .where(eq(playerUsdtWallets.userId, req.authUser!.id))
+      .limit(1);
+
+    return res.json({ usdtWallet: walletRow || null });
+  } catch (error) {
+    console.error('Get USDT wallet error:', error);
+    return res.status(500).json({ error: 'Unable to load saved USDT wallet information.' });
+  }
+});
+
+walletRouter.put(
+  '/usdt-wallet',
+  requireAuth,
+  requireVerifiedAccount,
+  financeLimiter,
+  async (req: AuthenticatedRequest, res) => {
+    if (hasForbiddenWalletKey(req.body)) {
+      return res.status(400).json({
+        error: 'Security violation: never submit wallet passwords, private keys, or recovery phrases.',
+      });
+    }
+
+    const schema = z.object({
+      cryptocurrency: z.literal('USDT').default('USDT'),
+      network: z.literal('TRON (TRC20)').default('TRON (TRC20)'),
+      walletAddress: z.string().trim().min(30).max(64),
+      confirmWalletAddress: z.string().trim().min(30).max(64),
+    });
+
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid USDT (TRC20) wallet details.',
+      });
+    }
+
+    const { walletAddress, confirmWalletAddress } = parsed.data;
+    if (walletAddress !== confirmWalletAddress) {
+      return res.status(400).json({ error: 'Wallet address and confirmation address do not match.' });
+    }
+
+    const addrErr = validateTronTrc20Address(walletAddress);
+    if (addrErr) {
+      return res.status(400).json({ error: addrErr });
+    }
+
+    try {
+      const encrypted = encryptSensitive(walletAddress);
+      const masked = maskTronAddress(walletAddress);
+
+      const [saved] = await db
+        .insert(playerUsdtWallets)
+        .values({
+          userId: req.authUser!.id,
+          cryptocurrency: 'USDT',
+          network: 'TRON (TRC20)',
+          walletAddressEncrypted: encrypted,
+          walletAddressMasked: masked,
+          verificationStatus: 'verified',
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: playerUsdtWallets.userId,
+          set: {
+            cryptocurrency: 'USDT',
+            network: 'TRON (TRC20)',
+            walletAddressEncrypted: encrypted,
+            walletAddressMasked: masked,
+            verificationStatus: 'verified',
+            updatedAt: new Date(),
+          },
+        })
+        .returning({
+          id: playerUsdtWallets.id,
+          cryptocurrency: playerUsdtWallets.cryptocurrency,
+          network: playerUsdtWallets.network,
+          walletAddressMasked: playerUsdtWallets.walletAddressMasked,
+          verificationStatus: playerUsdtWallets.verificationStatus,
+          createdAt: playerUsdtWallets.createdAt,
+          updatedAt: playerUsdtWallets.updatedAt,
+        });
+
+      await recordAuditLog({
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email || req.authUser!.phone || req.authUser!.username,
+        action: 'usdt_wallet.saved',
+        entityType: 'player_usdt_wallet',
+        entityId: String(saved.id),
+        details: { cryptocurrency: saved.cryptocurrency, network: saved.network, masked: saved.walletAddressMasked },
+        ipAddress: req.ip,
+      });
+
+      return res.json({ usdtWallet: saved });
+    } catch (error) {
+      console.error('Save USDT wallet error:', error);
+      return res.status(500).json({ error: 'Unable to save USDT wallet information.' });
+    }
+  }
+);
+
 // Bank Accounts (Country-specific & AES-256-GCM encrypted at rest)
 walletRouter.get('/bank-accounts', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
@@ -552,6 +691,8 @@ walletRouter.get('/bank-accounts', requireAuth, async (req: AuthenticatedRequest
         accountNumberMasked: bankAccounts.accountNumberMasked,
         routingCodeLabel: bankAccounts.routingCodeLabel,
         routingCodeValue: bankAccounts.routingCodeValue,
+        currency: bankAccounts.currency,
+        additionalInfo: bankAccounts.additionalInfo,
         phoneNumber: bankAccounts.phoneNumber,
         isDefault: bankAccounts.isDefault,
         createdAt: bankAccounts.createdAt,
@@ -580,6 +721,13 @@ walletRouter.post(
       accountNumber: z.string().trim().min(4).max(34),
       routingCodeLabel: z.string().trim().min(2).max(40).default('SWIFT / BIC'),
       routingCodeValue: z.string().trim().min(2).max(34).default('LOCAL'),
+      currency: z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(/^[A-Z]{3}$/, 'Please select a valid 3-letter currency code.')
+        .default('USD'),
+      additionalInfo: z.string().trim().max(240).optional(),
       phoneNumber: z.string().trim().min(6).max(24),
       isDefault: z.boolean().optional().default(true),
     });
@@ -616,6 +764,8 @@ walletRouter.post(
             accountNumberMasked: maskAccountNumber(cleanAccount),
             routingCodeLabel: d.routingCodeLabel,
             routingCodeValue: cleanRouting,
+            currency: d.currency,
+            additionalInfo: d.additionalInfo || null,
             phoneNumber: d.phoneNumber,
             isDefault: d.isDefault,
           })
@@ -627,6 +777,8 @@ walletRouter.post(
             accountNumberMasked: bankAccounts.accountNumberMasked,
             routingCodeLabel: bankAccounts.routingCodeLabel,
             routingCodeValue: bankAccounts.routingCodeValue,
+            currency: bankAccounts.currency,
+            additionalInfo: bankAccounts.additionalInfo,
             phoneNumber: bankAccounts.phoneNumber,
             isDefault: bankAccounts.isDefault,
             createdAt: bankAccounts.createdAt,
@@ -670,6 +822,13 @@ walletRouter.patch(
       accountNumber: z.string().trim().min(4).max(34).optional(),
       routingCodeLabel: z.string().trim().min(2).max(40).optional(),
       routingCodeValue: z.string().trim().min(2).max(34).optional(),
+      currency: z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(/^[A-Z]{3}$/, 'Please select a valid 3-letter currency code.')
+        .optional(),
+      additionalInfo: z.string().trim().max(240).nullable().optional(),
       phoneNumber: z.string().trim().min(6).max(24).optional(),
       isDefault: z.boolean().optional(),
     });
@@ -704,7 +863,7 @@ walletRouter.patch(
             and(
               eq(withdrawalRequests.bankAccountId, id),
               eq(withdrawalRequests.userId, req.authUser!.id),
-              sql`${withdrawalRequests.status} IN ('pending', 'approved')`
+              sql`${withdrawalRequests.status} IN ('pending', 'approved', 'processing')`
             )
           )
           .limit(1);
@@ -739,6 +898,8 @@ walletRouter.patch(
         if (d.recipientName !== undefined) updates.recipientName = d.recipientName;
         if (d.routingCodeLabel !== undefined) updates.routingCodeLabel = d.routingCodeLabel;
         if (d.routingCodeValue !== undefined) updates.routingCodeValue = d.routingCodeValue.replace(/\s+/g, '').toUpperCase();
+        if (d.currency !== undefined) updates.currency = d.currency;
+        if (d.additionalInfo !== undefined) updates.additionalInfo = d.additionalInfo || null;
         if (d.phoneNumber !== undefined) updates.phoneNumber = d.phoneNumber;
         if (d.isDefault !== undefined) updates.isDefault = d.isDefault;
         if (d.accountNumber !== undefined) {
@@ -759,6 +920,8 @@ walletRouter.patch(
             accountNumberMasked: bankAccounts.accountNumberMasked,
             routingCodeLabel: bankAccounts.routingCodeLabel,
             routingCodeValue: bankAccounts.routingCodeValue,
+            currency: bankAccounts.currency,
+            additionalInfo: bankAccounts.additionalInfo,
             phoneNumber: bankAccounts.phoneNumber,
             isDefault: bankAccounts.isDefault,
             createdAt: bankAccounts.createdAt,
@@ -807,7 +970,7 @@ walletRouter.delete('/bank-accounts/:id', requireAuth, async (req: Authenticated
         and(
           eq(withdrawalRequests.bankAccountId, id),
           eq(withdrawalRequests.userId, req.authUser!.id),
-          sql`${withdrawalRequests.status} IN ('pending', 'approved')`
+          sql`${withdrawalRequests.status} IN ('pending', 'approved', 'processing')`
         )
       )
       .limit(1);
@@ -837,85 +1000,269 @@ walletRouter.delete('/bank-accounts/:id', requireAuth, async (req: Authenticated
   }
 });
 
-// Withdrawals (requires configured payout rail + atomic balance deduction + admin payout confirmation)
+// Withdrawals (independent USDT TRC20 & Bank Transfer; sandbox active, real-money gated by payout rail)
 walletRouter.post(
   '/withdrawals',
   requireAuth,
   requireVerifiedAccount,
   financeLimiter,
   async (req: AuthenticatedRequest, res) => {
-    const rail = await getWithdrawalRailConfig();
-    if (!rail.configured || !rail.enabled) {
+    if (hasForbiddenWalletKey(req.body)) {
       return res.status(400).json({
-        error: 'Withdrawal payout provider is not configured. Please contact an administrator.',
+        error: 'Security violation: never submit wallet passwords, private keys, or recovery phrases.',
       });
     }
 
+    const rail = await getWithdrawalRailConfig();
     const schema = z.object({
-      bankAccountId: z.number().int().positive(),
-      amount: z.number().min(rail.minAmount).max(rail.maxAmount),
+      method: z.enum(['usdt_trc20', 'bank_transfer']).default('bank_transfer'),
+      mode: z.enum(['sandbox', 'real']).default('sandbox'),
+      bankAccountId: z.number().int().positive().optional(),
+      usdtWalletId: z.number().int().positive().optional(),
+      walletAddress: z.string().trim().min(30).max(64).optional(),
+      confirmWalletAddress: z.string().trim().min(30).max(64).optional(),
+      amount: z.number().finite().positive(),
       idempotencyKey: z.string().min(8).max(96),
     });
+
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid withdrawal request parameters.',
+      });
+    }
+
+    const { method, mode, amount, idempotencyKey } = parsed.data;
+    const isSandbox = mode === 'sandbox';
+
+    if (!isSandbox && (!rail.configured || !rail.enabled)) {
+      return res.status(403).json({
         error:
-          parsed.error.issues[0]?.message ||
-          `Withdrawal amount must be between ${rail.minAmount} and ${rail.maxAmount}.`,
+          'Real-money withdrawal execution is disabled until an authorized payout provider and compliance checks are verified.',
       });
     }
 
     try {
-      const [bank] = await db
-        .select()
-        .from(bankAccounts)
-        .where(and(eq(bankAccounts.id, parsed.data.bankAccountId), eq(bankAccounts.userId, req.authUser!.id)))
-        .limit(1);
+      let bankId: number | null = null;
+      let usdtWalletId: number | null = null;
+      let destinationMasked = '';
+      let destinationSnapshotEncrypted = '';
+      let currency = 'USD';
+      let feeAmount = 0;
+      let netAmount = 0;
+      let ledgerNote = '';
+      let auditDestDetails: Record<string, unknown> = {};
 
-      if (!bank) {
-        return res.status(404).json({ error: 'Selected bank account not found.' });
-      }
-      const bankCountry = bank.countryCode.toUpperCase();
-      if (BLOCKED_BANK_COUNTRIES.has(bankCountry)) {
-        return res.status(403).json({ error: 'Withdrawals to the selected jurisdiction are prohibited.' });
-      }
-      if (rail.supportedCountries && rail.supportedCountries.length > 0 && !rail.supportedCountries.includes(bankCountry)) {
-        return res.status(400).json({
-          error: `Withdrawals to ${bankCountry} are not supported by the configured payout rail.`,
-        });
-      }
-      const cRule = rail.countryConfigs?.[bankCountry];
-      if (cRule && !cRule.enabled) {
-        return res.status(400).json({
-          error: `Withdrawals to ${bankCountry} are currently disabled.`,
-        });
-      }
+      if (method === 'usdt_trc20') {
+        let savedWallet:
+          | {
+              id: number;
+              walletAddressEncrypted: string;
+              walletAddressMasked: string;
+              verificationStatus: string;
+            }
+          | undefined;
 
-      const activeMin = cRule ? Number(cRule.minAmount || rail.minAmount) : rail.minAmount;
-      const activeMax = cRule ? Number(cRule.maxAmount || rail.maxAmount) : rail.maxAmount;
-      if (parsed.data.amount < activeMin || parsed.data.amount > activeMax) {
-        return res.status(400).json({
-          error: `Withdrawal amount for ${bankCountry} must be between ${activeMin} and ${activeMax}.`,
-        });
-      }
+        if (parsed.data.walletAddress) {
+          if (
+            parsed.data.confirmWalletAddress &&
+            parsed.data.walletAddress !== parsed.data.confirmWalletAddress
+          ) {
+            return res.status(400).json({
+              error: 'Wallet address and confirmation address do not match.',
+            });
+          }
+          const addrErr = validateTronTrc20Address(parsed.data.walletAddress);
+          if (addrErr) return res.status(400).json({ error: addrErr });
 
-      const feePercent = Number(cRule ? cRule.feePercent : rail.feePercent || 0);
-      const flatFee = Number(cRule ? cRule.flatFee : rail.flatFee || 0);
-      const feeAmount = Math.max(0, Number(((parsed.data.amount * feePercent) / 100 + flatFee).toFixed(2)));
-      const netPayout = Math.max(0, Number((parsed.data.amount - feeAmount).toFixed(2)));
+          const encrypted = encryptSensitive(parsed.data.walletAddress);
+          const masked = maskTronAddress(parsed.data.walletAddress);
+          const [upserted] = await db
+            .insert(playerUsdtWallets)
+            .values({
+              userId: req.authUser!.id,
+              cryptocurrency: 'USDT',
+              network: 'TRON (TRC20)',
+              walletAddressEncrypted: encrypted,
+              walletAddressMasked: masked,
+              verificationStatus: 'verified',
+              updatedAt: new Date(),
+            })
+            .onConflictDoUpdate({
+              target: playerUsdtWallets.userId,
+              set: {
+                cryptocurrency: 'USDT',
+                network: 'TRON (TRC20)',
+                walletAddressEncrypted: encrypted,
+                walletAddressMasked: masked,
+                verificationStatus: 'verified',
+                updatedAt: new Date(),
+              },
+            })
+            .returning({
+              id: playerUsdtWallets.id,
+              walletAddressEncrypted: playerUsdtWallets.walletAddressEncrypted,
+              walletAddressMasked: playerUsdtWallets.walletAddressMasked,
+              verificationStatus: playerUsdtWallets.verificationStatus,
+            });
+          savedWallet = upserted;
+        } else {
+          const [existing] = await db
+            .select({
+              id: playerUsdtWallets.id,
+              walletAddressEncrypted: playerUsdtWallets.walletAddressEncrypted,
+              walletAddressMasked: playerUsdtWallets.walletAddressMasked,
+              verificationStatus: playerUsdtWallets.verificationStatus,
+            })
+            .from(playerUsdtWallets)
+            .where(
+              parsed.data.usdtWalletId
+                ? and(
+                    eq(playerUsdtWallets.id, parsed.data.usdtWalletId),
+                    eq(playerUsdtWallets.userId, req.authUser!.id)
+                  )
+                : eq(playerUsdtWallets.userId, req.authUser!.id)
+            )
+            .limit(1);
+          savedWallet = existing;
+        }
+
+        if (!savedWallet) {
+          return res.status(400).json({
+            error: 'Please enter and save a valid USDT (TRC20) wallet address first.',
+          });
+        }
+
+        const minUsdt = isSandbox ? 2 : Math.max(2, rail.minAmount || 10);
+        const maxUsdt = rail.maxAmount || 50000;
+        if (amount < minUsdt || amount > maxUsdt) {
+          return res.status(400).json({
+            error: `USDT (TRC20) withdrawal amount must be between ${minUsdt} and ${maxUsdt}.`,
+          });
+        }
+
+        usdtWalletId = savedWallet.id;
+        currency = 'USDT';
+        feeAmount = 1.0; // Standard TRC20 network fee
+        netAmount = Math.max(0, Number((amount - feeAmount).toFixed(2)));
+        if (netAmount <= 0) {
+          return res.status(400).json({
+            error: 'Withdrawal amount must exceed the applicable network fee.',
+          });
+        }
+
+        destinationMasked = `TRON (TRC20) · ${savedWallet.walletAddressMasked}`;
+        const rawAddress = decryptSensitive(savedWallet.walletAddressEncrypted);
+        destinationSnapshotEncrypted = encryptSensitive(
+          JSON.stringify({
+            method: 'usdt_trc20',
+            cryptocurrency: 'USDT',
+            network: 'TRON (TRC20)',
+            walletAddress: rawAddress,
+            walletAddressMasked: savedWallet.walletAddressMasked,
+          })
+        );
+        ledgerNote = `${isSandbox ? '[SANDBOX] ' : ''}USDT (TRC20) withdrawal to ${savedWallet.walletAddressMasked}`;
+        auditDestDetails = {
+          method: 'usdt_trc20',
+          network: 'TRON (TRC20)',
+          masked: savedWallet.walletAddressMasked,
+          isSandbox,
+        };
+      } else {
+        if (!parsed.data.bankAccountId) {
+          return res.status(400).json({ error: 'Please select a bank account for Bank Transfer withdrawal.' });
+        }
+
+        const [bank] = await db
+          .select()
+          .from(bankAccounts)
+          .where(and(eq(bankAccounts.id, parsed.data.bankAccountId), eq(bankAccounts.userId, req.authUser!.id)))
+          .limit(1);
+
+        if (!bank) {
+          return res.status(404).json({ error: 'Selected bank account not found.' });
+        }
+
+        const bankCountry = bank.countryCode.toUpperCase();
+        if (BLOCKED_BANK_COUNTRIES.has(bankCountry)) {
+          return res.status(403).json({ error: 'Withdrawals to the selected jurisdiction are prohibited.' });
+        }
+
+        const cRule = rail.countryConfigs?.[bankCountry];
+        if (!isSandbox) {
+          if (
+            rail.supportedCountries &&
+            rail.supportedCountries.length > 0 &&
+            !rail.supportedCountries.includes(bankCountry)
+          ) {
+            return res.status(400).json({
+              error: `Withdrawals to ${bankCountry} are not supported by the configured payout rail.`,
+            });
+          }
+          if (cRule && !cRule.enabled) {
+            return res.status(400).json({
+              error: `Withdrawals to ${bankCountry} are currently disabled.`,
+            });
+          }
+        }
+
+        const activeMin = isSandbox ? 1 : cRule ? Number(cRule.minAmount || rail.minAmount) : rail.minAmount;
+        const activeMax = cRule ? Number(cRule.maxAmount || rail.maxAmount) : rail.maxAmount || 50000;
+        if (amount < activeMin || amount > activeMax) {
+          return res.status(400).json({
+            error: `Withdrawal amount for ${bankCountry} must be between ${activeMin} and ${activeMax}.`,
+          });
+        }
+
+        const feePercent = Number(cRule ? cRule.feePercent : rail.feePercent || 0);
+        const flatFee = Number(cRule ? cRule.flatFee : rail.flatFee || 0);
+        feeAmount = Math.max(0, Number(((amount * feePercent) / 100 + flatFee).toFixed(2)));
+        netAmount = Math.max(0, Number((amount - feeAmount).toFixed(2)));
+        if (netAmount <= 0) {
+          return res.status(400).json({ error: 'Withdrawal amount must exceed applicable fees.' });
+        }
+
+        bankId = bank.id;
+        currency = bank.currency || cRule?.currency || 'USD';
+        destinationMasked = `${bank.bankName} (${bank.accountNumberMasked})`;
+        const rawAccountNumber = decryptSensitive(bank.accountNumberEncrypted);
+        destinationSnapshotEncrypted = encryptSensitive(
+          JSON.stringify({
+            method: 'bank_transfer',
+            countryCode: bank.countryCode,
+            bankName: bank.bankName,
+            recipientName: bank.recipientName,
+            accountNumber: rawAccountNumber,
+            accountNumberMasked: bank.accountNumberMasked,
+            routingCodeLabel: bank.routingCodeLabel,
+            routingCodeValue: bank.routingCodeValue,
+            currency,
+            additionalInfo: bank.additionalInfo || null,
+          })
+        );
+        ledgerNote = `${isSandbox ? '[SANDBOX] ' : ''}Bank withdrawal to ${bank.bankName} (${bank.accountNumberMasked})`;
+        auditDestDetails = {
+          method: 'bank_transfer',
+          bankName: bank.bankName,
+          masked: bank.accountNumberMasked,
+          countryCode: bank.countryCode,
+          isSandbox,
+        };
+      }
 
       const result = await db.transaction(async (tx) => {
         const orderRef = generateRef('WDR');
-        const fullIdemKey = `withdraw:${req.authUser!.id}:${parsed.data.idempotencyKey}`;
+        const fullIdemKey = `withdraw:${req.authUser!.id}:${idempotencyKey}`;
         const { wallet, duplicate } = await applyWalletMutationTx(tx, {
           userId: req.authUser!.id,
           type: 'withdrawal',
-          amount: -parsed.data.amount,
+          amount: -amount,
           idempotencyKey: fullIdemKey,
           sourceType: 'withdrawal_request',
           sourceId: orderRef,
-          note: `Withdrawal request to ${bank.bankName} (${bank.accountNumberMasked})`,
-          totalsDelta: { withdrawn: parsed.data.amount },
+          note: ledgerNote,
+          totalsDelta: { withdrawn: amount },
         });
 
         if (duplicate) {
@@ -949,11 +1296,40 @@ walletRouter.post(
           .values({
             orderRef,
             userId: req.authUser!.id,
-            bankAccountId: bank.id,
-            amount: formatMoney(parsed.data.amount),
+            method,
+            bankAccountId: bankId,
+            usdtWalletId,
+            destinationMasked,
+            destinationSnapshotEncrypted,
+            amount: formatMoney(amount),
+            feeAmount: formatMoney(feeAmount),
+            netAmount: formatMoney(netAmount),
+            currency,
+            verificationStatus: 'verified',
+            isSandbox,
             status: 'pending',
           })
-          .returning();
+          .returning({
+            id: withdrawalRequests.id,
+            orderRef: withdrawalRequests.orderRef,
+            userId: withdrawalRequests.userId,
+            method: withdrawalRequests.method,
+            bankAccountId: withdrawalRequests.bankAccountId,
+            usdtWalletId: withdrawalRequests.usdtWalletId,
+            destinationMasked: withdrawalRequests.destinationMasked,
+            amount: withdrawalRequests.amount,
+            feeAmount: withdrawalRequests.feeAmount,
+            netAmount: withdrawalRequests.netAmount,
+            currency: withdrawalRequests.currency,
+            verificationStatus: withdrawalRequests.verificationStatus,
+            isSandbox: withdrawalRequests.isSandbox,
+            status: withdrawalRequests.status,
+            reviewNote: withdrawalRequests.reviewNote,
+            rejectionReason: withdrawalRequests.rejectionReason,
+            payoutReference: withdrawalRequests.payoutReference,
+            createdAt: withdrawalRequests.createdAt,
+            completedAt: withdrawalRequests.completedAt,
+          });
 
         return { withdrawal, wallet, duplicate: false };
       });
@@ -965,16 +1341,18 @@ walletRouter.post(
           action: 'withdrawal.requested',
           entityType: 'withdrawal_request',
           entityId: result.withdrawal?.orderRef || 'unknown',
-          details: { amount: parsed.data.amount, feeAmount, netPayout, bankName: bank.bankName },
+          details: { amount, feeAmount, netAmount, ...auditDestDetails },
           ipAddress: req.ip,
         });
       }
 
       return res.status(result.duplicate ? 200 : 201).json({
-        message: 'Withdrawal request submitted for security and finance review.',
+        message: isSandbox
+          ? 'Sandbox withdrawal request submitted for finance review.'
+          : 'Withdrawal request submitted for security and finance review.',
         withdrawal: result.withdrawal,
         feeAmount,
-        netPayout,
+        netPayout: netAmount,
         wallet: result.wallet,
       });
     } catch (error: any) {
@@ -991,23 +1369,49 @@ walletRouter.get('/withdrawals', requireAuth, async (req: AuthenticatedRequest, 
   try {
     const rows = await db
       .select({
-        withdrawal: withdrawalRequests,
+        id: withdrawalRequests.id,
+        orderRef: withdrawalRequests.orderRef,
+        userId: withdrawalRequests.userId,
+        method: withdrawalRequests.method,
+        bankAccountId: withdrawalRequests.bankAccountId,
+        usdtWalletId: withdrawalRequests.usdtWalletId,
+        destinationMasked: withdrawalRequests.destinationMasked,
+        amount: withdrawalRequests.amount,
+        feeAmount: withdrawalRequests.feeAmount,
+        netAmount: withdrawalRequests.netAmount,
+        currency: withdrawalRequests.currency,
+        verificationStatus: withdrawalRequests.verificationStatus,
+        isSandbox: withdrawalRequests.isSandbox,
+        status: withdrawalRequests.status,
+        reviewNote: withdrawalRequests.reviewNote,
+        rejectionReason: withdrawalRequests.rejectionReason,
+        payoutReference: withdrawalRequests.payoutReference,
+        processedAt: withdrawalRequests.processedAt,
+        completedAt: withdrawalRequests.completedAt,
+        createdAt: withdrawalRequests.createdAt,
         bankName: bankAccounts.bankName,
         accountNumberMasked: bankAccounts.accountNumberMasked,
         recipientName: bankAccounts.recipientName,
+        countryCode: bankAccounts.countryCode,
+        cryptocurrency: playerUsdtWallets.cryptocurrency,
+        network: playerUsdtWallets.network,
+        walletAddressMasked: playerUsdtWallets.walletAddressMasked,
       })
       .from(withdrawalRequests)
       .leftJoin(bankAccounts, eq(withdrawalRequests.bankAccountId, bankAccounts.id))
+      .leftJoin(playerUsdtWallets, eq(withdrawalRequests.usdtWalletId, playerUsdtWallets.id))
       .where(eq(withdrawalRequests.userId, req.authUser!.id))
       .orderBy(desc(withdrawalRequests.createdAt))
       .limit(50);
 
     return res.json({
       items: rows.map((r) => ({
-        ...r.withdrawal,
-        bankName: r.bankName,
-        accountNumberMasked: r.accountNumberMasked,
-        recipientName: r.recipientName,
+        ...r,
+        destinationMasked:
+          r.destinationMasked ||
+          (r.method === 'usdt_trc20'
+            ? `TRON (TRC20) · ${r.walletAddressMasked || '****'}`
+            : `${r.bankName || 'Bank'} (${r.accountNumberMasked || '****'})`),
       })),
     });
   } catch (error) {

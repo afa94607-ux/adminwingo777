@@ -1,4 +1,68 @@
+import crypto from 'crypto';
 import { countrySpecs, isValidBIC, isValidIBAN } from 'ibantools';
+
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const BASE58_MAP = new Map<string, number>(
+  Array.from(BASE58_ALPHABET).map((ch, idx) => [ch, idx])
+);
+
+function decodeBase58(input: string): Buffer | null {
+  if (!input || input.length === 0) return null;
+  const bytes = [0];
+  for (const ch of input) {
+    const val = BASE58_MAP.get(ch);
+    if (val === undefined) return null;
+    let carry = val;
+    for (let i = 0; i < bytes.length; i++) {
+      carry += bytes[i] * 58;
+      bytes[i] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff);
+      carry >>= 8;
+    }
+  }
+  let leadingZeros = 0;
+  for (const ch of input) {
+    if (ch === '1') leadingZeros++;
+    else break;
+  }
+  const decoded = Buffer.alloc(leadingZeros + bytes.length);
+  for (let i = 0; i < bytes.length; i++) {
+    decoded[decoded.length - 1 - i] = bytes[i];
+  }
+  return decoded;
+}
+
+/**
+ * Validates a TRON (TRC20) mainnet wallet address including format and Base58Check checksum.
+ */
+export function validateTronTrc20Address(rawAddress: string): string | null {
+  const addr = (rawAddress || '').trim();
+  if (!addr) return 'Recipient USDT (TRC20) wallet address is required.';
+  if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(addr)) {
+    return 'Invalid TRON (TRC20) address format. Expected a 34-character address starting with T.';
+  }
+  const decoded = decodeBase58(addr);
+  if (!decoded || decoded.length !== 25 || decoded[0] !== 0x41) {
+    return 'Invalid TRON (TRC20) address payload.';
+  }
+  const payload = decoded.subarray(0, 21);
+  const checksum = decoded.subarray(21, 25);
+  const hash1 = crypto.createHash('sha256').update(payload).digest();
+  const hash2 = crypto.createHash('sha256').update(hash1).digest();
+  if (!checksum.equals(hash2.subarray(0, 4))) {
+    return 'Invalid TRON (TRC20) address checksum. Please verify the address carefully.';
+  }
+  return null;
+}
+
+export function maskTronAddress(rawAddress: string): string {
+  const addr = (rawAddress || '').trim();
+  if (addr.length <= 10) return 'T****';
+  return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+}
 
 export const BLOCKED_BANK_COUNTRIES = new Set(['KP', 'IR', 'SY']);
 

@@ -14,6 +14,7 @@ import {
   giftRedemptions,
   ledgerTransactions,
   platformSettings,
+  playerUsdtWallets,
   sandboxPromotionRewards,
   sessions,
   supportMessages,
@@ -42,6 +43,7 @@ import {
   testEmailProvider,
   testSmsProvider,
 } from '../verificationProviders.ts';
+import { decryptSensitive } from '../crypto.ts';
 import { requireAdmin, type AuthenticatedRequest } from '../auth.ts';
 import { verifyPassword } from '../crypto.ts';
 import {
@@ -355,48 +357,253 @@ adminFinanceSystemRouter.get(
   '/finance/withdrawals',
   requireAdmin(['super_admin', 'admin', 'finance']),
   async (req, res) => {
-    const status = String(req.query.status || 'all');
+    const status = String(req.query.status || 'all').toLowerCase();
+    const method = String(req.query.method || 'all').toLowerCase();
+    const search = String(req.query.search || '').trim();
+
     try {
       const conditions = [];
-      if (['pending', 'approved', 'completed', 'rejected'].includes(status)) {
+      if (['pending', 'approved', 'processing', 'completed', 'rejected', 'failed'].includes(status)) {
         conditions.push(eq(withdrawalRequests.status, status));
+      }
+      if (['usdt_trc20', 'bank_transfer'].includes(method)) {
+        conditions.push(eq(withdrawalRequests.method, method));
+      }
+      if (search) {
+        const pattern = `%${search}%`;
+        const numericId = /^\d+$/.test(search) ? parseInt(search, 10) : null;
+        conditions.push(
+          numericId
+            ? or(
+                ilike(withdrawalRequests.orderRef, pattern),
+                ilike(users.username, pattern),
+                ilike(users.displayName, pattern),
+                ilike(users.email, pattern),
+                eq(withdrawalRequests.userId, numericId)
+              )
+            : or(
+                ilike(withdrawalRequests.orderRef, pattern),
+                ilike(users.username, pattern),
+                ilike(users.displayName, pattern),
+                ilike(users.email, pattern)
+              )
+        );
       }
 
       const rows = await db
         .select({
-          withdrawal: withdrawalRequests,
+          id: withdrawalRequests.id,
+          orderRef: withdrawalRequests.orderRef,
+          userId: withdrawalRequests.userId,
+          method: withdrawalRequests.method,
+          bankAccountId: withdrawalRequests.bankAccountId,
+          usdtWalletId: withdrawalRequests.usdtWalletId,
+          destinationMasked: withdrawalRequests.destinationMasked,
+          amount: withdrawalRequests.amount,
+          feeAmount: withdrawalRequests.feeAmount,
+          netAmount: withdrawalRequests.netAmount,
+          currency: withdrawalRequests.currency,
+          verificationStatus: withdrawalRequests.verificationStatus,
+          isSandbox: withdrawalRequests.isSandbox,
+          status: withdrawalRequests.status,
+          reviewedByUserId: withdrawalRequests.reviewedByUserId,
+          reviewNote: withdrawalRequests.reviewNote,
+          rejectionReason: withdrawalRequests.rejectionReason,
+          payoutReference: withdrawalRequests.payoutReference,
+          settlementEvidenceJson: withdrawalRequests.settlementEvidenceJson,
+          processedAt: withdrawalRequests.processedAt,
+          completedAt: withdrawalRequests.completedAt,
+          updatedAt: withdrawalRequests.updatedAt,
+          createdAt: withdrawalRequests.createdAt,
+          username: users.username,
           userName: users.displayName,
           userEmail: users.email,
           userPhone: users.phone,
+          countryCode: bankAccounts.countryCode,
           bankName: bankAccounts.bankName,
           recipientName: bankAccounts.recipientName,
           accountNumberMasked: bankAccounts.accountNumberMasked,
           routingCodeLabel: bankAccounts.routingCodeLabel,
           routingCodeValue: bankAccounts.routingCodeValue,
+          bankCurrency: bankAccounts.currency,
+          cryptocurrency: playerUsdtWallets.cryptocurrency,
+          network: playerUsdtWallets.network,
+          walletAddressMasked: playerUsdtWallets.walletAddressMasked,
         })
         .from(withdrawalRequests)
         .leftJoin(users, eq(withdrawalRequests.userId, users.id))
         .leftJoin(bankAccounts, eq(withdrawalRequests.bankAccountId, bankAccounts.id))
+        .leftJoin(playerUsdtWallets, eq(withdrawalRequests.usdtWalletId, playerUsdtWallets.id))
         .where(conditions.length ? and(...conditions) : undefined)
         .orderBy(desc(withdrawalRequests.createdAt))
-        .limit(100);
+        .limit(150);
 
       return res.json({
         items: rows.map((r) => ({
-          ...r.withdrawal,
-          userName: r.userName,
-          userEmail: r.userEmail,
-          userPhone: r.userPhone,
-          bankName: r.bankName,
-          recipientName: r.recipientName,
-          accountNumberMasked: r.accountNumberMasked,
-          routingCodeLabel: r.routingCodeLabel,
-          routingCodeValue: r.routingCodeValue,
+          ...r,
+          destinationMasked:
+            r.destinationMasked ||
+            (r.method === 'usdt_trc20'
+              ? `TRON (TRC20) · ${r.walletAddressMasked || '****'}`
+              : `${r.bankName || 'Bank'} (${r.accountNumberMasked || '****'})`),
         })),
       });
     } catch (error) {
       console.error('Admin withdrawals error:', error);
       return res.status(500).json({ error: 'Unable to load withdrawal queue.' });
+    }
+  }
+);
+
+adminFinanceSystemRouter.get(
+  '/finance/withdrawals/:id/details',
+  requireAdmin(['super_admin', 'admin', 'finance']),
+  async (req: AuthenticatedRequest, res) => {
+    const withdrawalId = parseInt(req.params.id, 10);
+    const includeSensitive = String(req.query.includeSensitive || 'false') === 'true';
+    if (!Number.isInteger(withdrawalId)) {
+      return res.status(400).json({ error: 'Invalid withdrawal ID.' });
+    }
+    if (includeSensitive && !['super_admin', 'finance'].includes(req.authUser!.role)) {
+      return res.status(403).json({
+        error: 'Only authorized finance personnel may access unmasked destination details.',
+      });
+    }
+
+    try {
+      const [row] = await db
+        .select({
+          id: withdrawalRequests.id,
+          orderRef: withdrawalRequests.orderRef,
+          userId: withdrawalRequests.userId,
+          method: withdrawalRequests.method,
+          bankAccountId: withdrawalRequests.bankAccountId,
+          usdtWalletId: withdrawalRequests.usdtWalletId,
+          destinationMasked: withdrawalRequests.destinationMasked,
+          destinationSnapshotEncrypted: withdrawalRequests.destinationSnapshotEncrypted,
+          amount: withdrawalRequests.amount,
+          feeAmount: withdrawalRequests.feeAmount,
+          netAmount: withdrawalRequests.netAmount,
+          currency: withdrawalRequests.currency,
+          verificationStatus: withdrawalRequests.verificationStatus,
+          isSandbox: withdrawalRequests.isSandbox,
+          status: withdrawalRequests.status,
+          reviewedByUserId: withdrawalRequests.reviewedByUserId,
+          reviewNote: withdrawalRequests.reviewNote,
+          rejectionReason: withdrawalRequests.rejectionReason,
+          payoutReference: withdrawalRequests.payoutReference,
+          settlementEvidenceJson: withdrawalRequests.settlementEvidenceJson,
+          processedAt: withdrawalRequests.processedAt,
+          completedAt: withdrawalRequests.completedAt,
+          updatedAt: withdrawalRequests.updatedAt,
+          createdAt: withdrawalRequests.createdAt,
+          username: users.username,
+          userName: users.displayName,
+          userEmail: users.email,
+          countryCode: bankAccounts.countryCode,
+          bankName: bankAccounts.bankName,
+          recipientName: bankAccounts.recipientName,
+          accountNumberMasked: bankAccounts.accountNumberMasked,
+          accountNumberEncrypted: bankAccounts.accountNumberEncrypted,
+          routingCodeLabel: bankAccounts.routingCodeLabel,
+          routingCodeValue: bankAccounts.routingCodeValue,
+          bankCurrency: bankAccounts.currency,
+          cryptocurrency: playerUsdtWallets.cryptocurrency,
+          network: playerUsdtWallets.network,
+          walletAddressMasked: playerUsdtWallets.walletAddressMasked,
+          walletAddressEncrypted: playerUsdtWallets.walletAddressEncrypted,
+        })
+        .from(withdrawalRequests)
+        .leftJoin(users, eq(withdrawalRequests.userId, users.id))
+        .leftJoin(bankAccounts, eq(withdrawalRequests.bankAccountId, bankAccounts.id))
+        .leftJoin(playerUsdtWallets, eq(withdrawalRequests.usdtWalletId, playerUsdtWallets.id))
+        .where(eq(withdrawalRequests.id, withdrawalId))
+        .limit(1);
+
+      if (!row) {
+        return res.status(404).json({ error: 'Withdrawal order not found.' });
+      }
+
+      let sensitiveDestination: Record<string, unknown> | null = null;
+      if (includeSensitive) {
+        if (row.destinationSnapshotEncrypted) {
+          try {
+            sensitiveDestination = JSON.parse(decryptSensitive(row.destinationSnapshotEncrypted));
+          } catch {
+            sensitiveDestination = null;
+          }
+        }
+        if (!sensitiveDestination && row.method === 'usdt_trc20' && row.walletAddressEncrypted) {
+          sensitiveDestination = {
+            method: 'usdt_trc20',
+            cryptocurrency: row.cryptocurrency || 'USDT',
+            network: row.network || 'TRON (TRC20)',
+            walletAddress: decryptSensitive(row.walletAddressEncrypted),
+          };
+        } else if (!sensitiveDestination && row.accountNumberEncrypted) {
+          sensitiveDestination = {
+            method: 'bank_transfer',
+            countryCode: row.countryCode,
+            bankName: row.bankName,
+            recipientName: row.recipientName,
+            accountNumber: decryptSensitive(row.accountNumberEncrypted),
+            routingCodeLabel: row.routingCodeLabel,
+            routingCodeValue: row.routingCodeValue,
+            currency: row.bankCurrency || row.currency,
+          };
+        }
+
+        await recordAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.username || req.authUser!.email,
+          action: 'admin.withdrawal_sensitive_viewed',
+          entityType: 'withdrawal_request',
+          entityId: row.orderRef,
+          details: { method: row.method, targetUserId: row.userId },
+          ipAddress: req.ip,
+        });
+      }
+
+      const history = await db
+        .select({
+          id: auditLogs.id,
+          action: auditLogs.action,
+          actorEmail: auditLogs.actorEmail,
+          details: auditLogs.detailsJson,
+          createdAt: auditLogs.createdAt,
+        })
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.entityType, 'withdrawal_request'),
+            eq(auditLogs.entityId, row.orderRef)
+          )
+        )
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(30);
+
+      const {
+        destinationSnapshotEncrypted: _dse,
+        accountNumberEncrypted: _ane,
+        walletAddressEncrypted: _wae,
+        ...safeDetails
+      } = row;
+
+      return res.json({
+        withdrawal: {
+          ...safeDetails,
+          destinationMasked:
+            safeDetails.destinationMasked ||
+            (safeDetails.method === 'usdt_trc20'
+              ? `TRON (TRC20) · ${safeDetails.walletAddressMasked || '****'}`
+              : `${safeDetails.bankName || 'Bank'} (${safeDetails.accountNumberMasked || '****'})`),
+        },
+        sensitiveDestination,
+        auditHistory: history,
+      });
+    } catch (error) {
+      console.error('Admin withdrawal details error:', error);
+      return res.status(500).json({ error: 'Unable to load withdrawal details.' });
     }
   }
 );
@@ -407,13 +614,22 @@ adminFinanceSystemRouter.post(
   async (req: AuthenticatedRequest, res) => {
     const withdrawalId = parseInt(req.params.id, 10);
     const schema = z.object({
-      action: z.enum(['approve', 'complete', 'reject']),
-      payoutReference: z.string().trim().max(80).optional(),
+      action: z.enum(['approve', 'process', 'complete', 'reject', 'fail']),
+      payoutReference: z.string().trim().max(120).optional(),
+      settlementEvidence: z.string().trim().max(500).optional(),
+      rejectionReason: z.string().trim().max(240).optional(),
       note: z.string().trim().max(240).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!Number.isInteger(withdrawalId) || !parsed.success) {
       return res.status(400).json({ error: 'Invalid withdrawal review request.' });
+    }
+
+    const { action, payoutReference, settlementEvidence, rejectionReason, note } = parsed.data;
+    if (action === 'reject' && (!rejectionReason || rejectionReason.trim().length < 3)) {
+      return res.status(400).json({
+        error: 'A rejection reason (minimum 3 characters) is required when rejecting a withdrawal.',
+      });
     }
 
     try {
@@ -427,41 +643,85 @@ adminFinanceSystemRouter.post(
 
         if (!wd) throw new Error('NOT_FOUND');
 
-        if (parsed.data.action === 'approve') {
+        if (action === 'approve') {
           if (wd.status !== 'pending') throw new Error('INVALID_STATE');
           const [updated] = await tx
             .update(withdrawalRequests)
             .set({
               status: 'approved',
               reviewedByUserId: req.authUser!.id,
-              reviewNote: parsed.data.note || 'Approved for payout disbursement',
+              reviewNote: note || 'Approved for payout processing',
+              updatedAt: new Date(),
             })
             .where(eq(withdrawalRequests.id, wd.id))
             .returning();
           return updated;
         }
 
-        if (parsed.data.action === 'complete') {
+        if (action === 'process') {
           if (!['pending', 'approved'].includes(wd.status)) throw new Error('INVALID_STATE');
-          const confirmedRef = parsed.data.payoutReference?.trim() || '';
-          if (confirmedRef.length < 4) {
-            throw new Error('PAYOUT_REF_REQUIRED');
+          const [updated] = await tx
+            .update(withdrawalRequests)
+            .set({
+              status: 'processing',
+              reviewedByUserId: req.authUser!.id,
+              reviewNote: note || 'Marked as processing',
+              processedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(withdrawalRequests.id, wd.id))
+            .returning();
+          return updated;
+        }
+
+        if (action === 'complete') {
+          if (!['pending', 'approved', 'processing'].includes(wd.status)) {
+            throw new Error('INVALID_STATE');
           }
+          const confirmedRef = payoutReference?.trim() || '';
+          const evidenceText = settlementEvidence?.trim() || '';
+
+          if (!wd.isSandbox) {
+            if (confirmedRef.length < 6 || evidenceText.length < 8) {
+              throw new Error('REAL_SETTLEMENT_EVIDENCE_REQUIRED');
+            }
+          }
+
+          const finalRef = wd.isSandbox ? confirmedRef || `SBX-${wd.orderRef}` : confirmedRef;
           const [updated] = await tx
             .update(withdrawalRequests)
             .set({
               status: 'completed',
               reviewedByUserId: req.authUser!.id,
-              payoutReference: confirmedRef,
-              reviewNote: parsed.data.note || 'External payout confirmed',
+              payoutReference: finalRef,
+              settlementEvidenceJson: {
+                mode: wd.isSandbox ? 'sandbox' : 'real_verified',
+                payoutReference: finalRef,
+                evidence: evidenceText || 'Sandbox test verification',
+                verifiedByUserId: req.authUser!.id,
+                verifiedAt: new Date().toISOString(),
+              },
+              reviewNote: note || (wd.isSandbox ? 'Sandbox withdrawal completed' : 'Verified settlement completed'),
               completedAt: new Date(),
+              updatedAt: new Date(),
             })
             .where(eq(withdrawalRequests.id, wd.id))
             .returning();
           return updated;
         }
 
-        if (!['pending', 'approved'].includes(wd.status)) throw new Error('INVALID_STATE');
+        // reject or fail: atomically refund reserved balance (idempotent via orderRef)
+        if (!['pending', 'approved', 'processing'].includes(wd.status)) {
+          throw new Error('INVALID_STATE');
+        }
+
+        const finalStatus = action === 'fail' ? 'failed' : 'rejected';
+        const reasonText =
+          rejectionReason?.trim() ||
+          note?.trim() ||
+          (finalStatus === 'failed'
+            ? 'Withdrawal failed; reserved balance returned to wallet'
+            : 'Withdrawal rejected; reserved balance returned to wallet');
 
         await applyWalletMutationTx(tx, {
           userId: wd.userId,
@@ -470,16 +730,18 @@ adminFinanceSystemRouter.post(
           idempotencyKey: `wd-refund:${wd.orderRef}`,
           sourceType: 'withdrawal_refund',
           sourceId: wd.orderRef,
-          note: `Withdrawal rejected and refunded (${wd.orderRef})`,
+          note: `Withdrawal ${finalStatus} and refunded (${wd.orderRef}): ${reasonText}`,
           totalsDelta: { withdrawn: -parseFloat(wd.amount) },
         });
 
         const [updated] = await tx
           .update(withdrawalRequests)
           .set({
-            status: 'rejected',
+            status: finalStatus,
             reviewedByUserId: req.authUser!.id,
-            reviewNote: parsed.data.note || 'Withdrawal rejected; balance returned to wallet',
+            rejectionReason: reasonText,
+            reviewNote: note || reasonText,
+            updatedAt: new Date(),
           })
           .where(eq(withdrawalRequests.id, wd.id))
           .returning();
@@ -489,10 +751,10 @@ adminFinanceSystemRouter.post(
       await recordAuditLog({
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.username || req.authUser!.email,
-        action: `admin.withdrawal_${parsed.data.action}`,
+        action: `admin.withdrawal_${action}`,
         entityType: 'withdrawal_request',
         entityId: result.orderRef,
-        details: { payoutReference: parsed.data.payoutReference, note: parsed.data.note },
+        details: { payoutReference, rejectionReason, note, isSandbox: result.isSandbox },
         ipAddress: req.ip,
       });
 
@@ -501,8 +763,11 @@ adminFinanceSystemRouter.post(
       if (error?.message === 'NOT_FOUND') return res.status(404).json({ error: 'Withdrawal not found.' });
       if (error?.message === 'INVALID_STATE')
         return res.status(400).json({ error: 'Withdrawal is not in a valid state for this action.' });
-      if (error?.message === 'PAYOUT_REF_REQUIRED')
-        return res.status(400).json({ error: 'A verified external payout reference (min 4 characters) is required to mark as completed.' });
+      if (error?.message === 'REAL_SETTLEMENT_EVIDENCE_REQUIRED')
+        return res.status(400).json({
+          error:
+            'Real-money withdrawals require both a verified payout reference (min 6 chars) and settlement evidence (min 8 chars) before marking Completed.',
+        });
       console.error('Withdrawal review error:', error);
       return res.status(500).json({ error: 'Withdrawal review failed.' });
     }
