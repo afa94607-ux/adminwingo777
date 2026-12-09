@@ -14,6 +14,7 @@ import { adminRouter } from './src/server/routes/adminRoutes.ts';
 import { masterRouter, masterAdminRouter } from './src/server/routes/masterRoutes.ts';
 import { resultManagementRouter } from './src/server/routes/resultManagementRoutes.ts';
 import { crmRouter } from './src/server/routes/crmRoutes.ts';
+import { startRoundScheduler } from './src/server/roundManager.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -171,6 +172,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`WinGo Platform running on http://0.0.0.0:${PORT}`);
+    startRoundScheduler();
   });
 }
 

@@ -338,15 +338,23 @@ export function AdminDashboardModule({
               </div>
             )}
 
-            <div className="grid grid-cols-4 gap-1.5 pt-1">
+            <div className="grid grid-cols-2 gap-2 pt-1">
               {(data?.liveGames || []).map((g: any) => (
                 <div
                   key={g.mode}
-                  className="p-2 rounded-lg bg-slate-50 border border-slate-100 text-center"
+                  className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-left space-y-0.5"
                 >
-                  <div className="text-[11px] font-bold text-slate-700 uppercase">{g.mode}</div>
-                  <div className="text-[11px] font-mono-num text-[#E63E22] font-bold">
-                    {g.currentRound?.remainingSeconds ?? 0}s
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-800 uppercase">{g.mode}</span>
+                    <span className="text-[11px] font-mono-num text-[#E63E22] font-bold">
+                      {g.currentRound?.remainingSeconds ?? 0}s
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono-num text-slate-700 truncate" title={g.currentRound?.periodId}>
+                    Cur: {g.currentRound?.periodId || '—'}
+                  </div>
+                  <div className="text-[10px] font-mono-num text-slate-500 truncate" title={g.sequence?.nextPeriodId || g.currentRound?.nextPeriodId}>
+                    Next: {g.sequence?.nextPeriodId || g.currentRound?.nextPeriodId || '—'}
                   </div>
                 </div>
               ))}

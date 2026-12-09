@@ -47,6 +47,9 @@ export function AdminGamesModule({
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
   const [overview, setOverview] = useState<any>(null);
+  const [seqEditMode, setSeqEditMode] = useState<string | null>(null);
+  const [seqStartInput, setSeqStartInput] = useState('');
+  const [seqNextInput, setSeqNextInput] = useState('');
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({
     version: '',
@@ -118,6 +121,24 @@ export function AdminGamesModule({
     }
   };
 
+  const handleSaveSequence = async (mode: string) => {
+    try {
+      await apiFetch('/api/admin/games/period-sequence', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          mode,
+          startingPeriodId: seqStartInput.trim(),
+          nextPeriodId: seqNextInput.trim() || undefined,
+        }),
+      });
+      onNotify(`Updated ${mode} period sequence configuration.`);
+      setSeqEditMode(null);
+      await load();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to update period sequence', true);
+    }
+  };
+
   const handleApproveRuleset = async (id: number) => {
     try {
       await apiFetch(`/api/admin/rulesets/${id}/approve`, { method: 'POST' });
@@ -153,12 +174,84 @@ export function AdminGamesModule({
               </span>
             </div>
 
-            <div className="p-2.5 rounded-xl bg-slate-50 text-xs flex items-center justify-between">
-              <span className="font-mono-num text-slate-600 truncate">{m.currentRound?.periodId}</span>
-              <span className="font-mono-num font-bold text-[#D92D20]">
-                {m.currentRound?.remainingSeconds ?? 0}s
-              </span>
+            <div className="p-2.5 rounded-xl bg-slate-50 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">Current Period</span>
+                <span className="font-mono-num font-bold text-slate-900 truncate">{m.currentRound?.periodId}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">Next Period</span>
+                <span className="font-mono-num font-semibold text-slate-700 truncate">
+                  {m.sequence?.nextPeriodId || m.currentRound?.nextPeriodId || '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">Start Config</span>
+                <span className="font-mono-num text-slate-600 truncate">
+                  {m.sequence?.startingPeriodId || m.currentRound?.startingPeriodId || '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+                <span className="text-[10px] text-slate-500">
+                  {m.currentRound?.startsAt ? new Date(m.currentRound.startsAt).toLocaleTimeString() : '—'} →{' '}
+                  {m.currentRound?.endsAt ? new Date(m.currentRound.endsAt).toLocaleTimeString() : '—'}
+                </span>
+                <span className="font-mono-num font-bold text-[#D92D20]">
+                  {m.currentRound?.remainingSeconds ?? 0}s ({m.currentRound?.status || 'open'})
+                </span>
+              </div>
             </div>
+
+            {['super_admin', 'admin'].includes(currentUserRole) && (
+              <div className="space-y-2">
+                {seqEditMode === m.mode ? (
+                  <div className="p-2.5 rounded-xl bg-orange-50/70 border border-orange-200 space-y-2 text-xs">
+                    <input
+                      type="text"
+                      value={seqStartInput}
+                      onChange={(e) => setSeqStartInput(e.target.value)}
+                      placeholder="Starting Period ID"
+                      className="w-full h-8 px-2 rounded-lg bg-white border border-slate-200 font-mono-num"
+                    />
+                    <input
+                      type="text"
+                      value={seqNextInput}
+                      onChange={(e) => setSeqNextInput(e.target.value)}
+                      placeholder="Next Period ID (optional)"
+                      className="w-full h-8 px-2 rounded-lg bg-white border border-slate-200 font-mono-num"
+                    />
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveSequence(m.mode)}
+                        className="flex-1 h-7 rounded-lg bg-[#D92D20] text-white font-semibold"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSeqEditMode(null)}
+                        className="h-7 px-2.5 rounded-lg bg-white border border-slate-200 text-slate-600"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSeqEditMode(m.mode);
+                      setSeqStartInput(m.sequence?.startingPeriodId || m.currentRound?.periodId || '');
+                      setSeqNextInput(m.sequence?.nextPeriodId || m.currentRound?.nextPeriodId || '');
+                    }}
+                    className="h-8 w-full rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-semibold"
+                  >
+                    Configure Sequence
+                  </button>
+                )}
+              </div>
+            )}
 
             {['super_admin', 'admin'].includes(currentUserRole) && (
               <button

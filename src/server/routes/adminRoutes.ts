@@ -23,6 +23,7 @@ import {
   getPausedModes,
   invalidateRulesetCache,
   settleDueRounds,
+  updateModePeriodSequence,
 } from '../roundManager.ts';
 import { WINGO_MODES, type WinGoMode } from '../rules.ts';
 import { generateInviteCode, hashPassword } from '../crypto.ts';
@@ -157,7 +158,9 @@ adminRouter.get('/dashboard', async (_req, res) => {
       liveGames: [live30s, live1m, live3m, live5m].map((g) => ({
         mode: g.mode,
         label: g.modeConfig.label,
+        durationSeconds: g.modeConfig.durationSeconds,
         modePaused: g.modePaused,
+        sequence: g.sequence,
         currentRound: g.currentRound,
       })),
       activeRuleset: {
@@ -755,6 +758,7 @@ adminRouter.get('/games/overview', async (_req, res) => {
         durationSeconds: l.modeConfig.durationSeconds,
         cutoffSeconds: l.modeConfig.cutoffSeconds,
         modePaused: l.modePaused,
+        sequence: l.sequence,
         currentRound: l.currentRound,
       })),
     });
@@ -763,6 +767,39 @@ adminRouter.get('/games/overview', async (_req, res) => {
     return res.status(500).json({ error: 'Unable to load games overview.' });
   }
 });
+
+adminRouter.patch(
+  '/games/period-sequence',
+  requireAdmin(['super_admin', 'admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      mode: z.enum(['30s', '1m', '3m', '5m']),
+      startingPeriodId: z.string().trim().regex(/^\d{8,32}$/, 'Starting period ID must be 8-32 digits.'),
+      nextPeriodId: z
+        .string()
+        .trim()
+        .regex(/^\d{8,32}$/, 'Next period ID must be 8-32 digits.')
+        .optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid period sequence payload.' });
+    }
+    try {
+      const updated = await updateModePeriodSequence({
+        mode: parsed.data.mode,
+        startingPeriodId: parsed.data.startingPeriodId,
+        nextPeriodId: parsed.data.nextPeriodId,
+        adminUserId: req.authUser!.id,
+        adminEmail: req.authUser!.email,
+        ipAddress: req.ip || null,
+      });
+      return res.json({ ok: true, sequence: updated });
+    } catch (error: any) {
+      return res.status(error?.statusCode || 500).json({ error: error?.message || 'Unable to update period sequence.' });
+    }
+  }
+);
 
 adminRouter.post(
   '/rulesets',

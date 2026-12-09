@@ -176,6 +176,26 @@ export function getRoundSchedule(
   };
 }
 
+export function isValidPeriodId(periodId: string): boolean {
+  return /^\d{8,32}$/.test(String(periodId || '').trim());
+}
+
+/**
+ * Safely advances a numeric period ID string by exactly 1 using BigInt
+ * so leading digits are never dropped and floating-point / scientific notation never occurs.
+ */
+export function incrementPeriodId(periodId: string, steps: number = 1): string {
+  const clean = String(periodId || '').trim();
+  if (!isValidPeriodId(clean)) {
+    throw new Error(`Invalid periodId format: "${periodId}"`);
+  }
+  const next = BigInt(clean) + BigInt(steps);
+  if (next < 0n) {
+    throw new Error('Period ID cannot be negative.');
+  }
+  return next.toString().padStart(clean.length, '0');
+}
+
 export function generateSeedCommitment(): { seed: string; hash: string } {
   const seed = crypto.randomBytes(32).toString('hex');
   const hash = crypto.createHash('sha256').update(seed).digest('hex');

@@ -124,6 +124,18 @@ export const gameRounds = pgTable('game_rounds', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const gamePeriodSequences = pgTable('game_period_sequences', {
+  mode: text('mode').primaryKey(), // 30s | 1m | 3m | 5m
+  startingPeriodId: text('starting_period_id').notNull(),
+  currentPeriodId: text('current_period_id').notNull(),
+  nextPeriodId: text('next_period_id').notNull(),
+  durationSeconds: integer('duration_seconds').notNull(),
+  cutoffSeconds: integer('cutoff_seconds').notNull(),
+  currentRoundId: integer('current_round_id'),
+  updatedByUserId: integer('updated_by_user_id'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const bets = pgTable('bets', {
   id: serial('id').primaryKey(),
   ticketId: text('ticket_id').notNull().unique(),

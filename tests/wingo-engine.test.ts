@@ -9,6 +9,8 @@ import {
   evaluateBetOutcome,
   generateSeedCommitment,
   getRoundSchedule,
+  incrementPeriodId,
+  isValidPeriodId,
   verifySeedCommitment,
   type WinGoMode,
 } from '../src/server/rules.ts';
@@ -134,4 +136,33 @@ test('Cryptographic helpers hash passwords and encrypt/mask bank account numbers
   assert.notEqual(encrypted, rawAcct);
   assert.equal(decryptSensitive(encrypted), rawAcct);
   assert.equal(maskAccountNumber(rawAcct), '************2910');
+});
+
+test('Period ID increment advances sequentially by exact +1 without losing leading digits or mode independence', () => {
+  const expected = [
+    '202612090300',
+    '202612090301',
+    '202612090302',
+    '202612090303',
+    '202612090304',
+    '202612090305',
+    '202612090306',
+    '202612090307',
+    '202612090308',
+    '202612090309',
+    '202612090310',
+  ];
+  let cur = expected[0];
+  for (let i = 1; i < expected.length; i++) {
+    cur = incrementPeriodId(cur);
+    assert.equal(cur, expected[i]);
+  }
+  assert.equal(incrementPeriodId('00099999'), '00100000');
+  assert.equal(isValidPeriodId('202612090300'), true);
+  assert.equal(isValidPeriodId('abc'), false);
+
+  assert.equal(WINGO_MODES['30s'].durationSeconds, 30);
+  assert.equal(WINGO_MODES['1m'].durationSeconds, 60);
+  assert.equal(WINGO_MODES['3m'].durationSeconds, 180);
+  assert.equal(WINGO_MODES['5m'].durationSeconds, 300);
 });

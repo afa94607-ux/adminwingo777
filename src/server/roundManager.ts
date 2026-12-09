@@ -1,7 +1,15 @@
 import crypto from 'crypto';
 import { and, desc, eq, inArray, lte, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { bets, gameRounds, gameRulesets, platformSettings, resultAuditLogs } from '../db/schema.ts';
+import {
+  auditLogs,
+  bets,
+  gamePeriodSequences,
+  gameRounds,
+  gameRulesets,
+  platformSettings,
+  resultAuditLogs,
+} from '../db/schema.ts';
 import {
   DEFAULT_DEMO_RULESET,
   WINGO_MODES,
@@ -11,6 +19,8 @@ import {
   formatMoney,
   generateSeedCommitment,
   getRoundSchedule,
+  incrementPeriodId,
+  isValidPeriodId,
   roundMoney,
   type BetCategory,
   type RulesetConfig,
@@ -96,71 +106,313 @@ export function invalidateRulesetCache() {
   activeRulesetCache = null;
 }
 
-export async function ensureRoundForTime(mode: WinGoMode, nowMs: number = Date.now()) {
+export async function ensureModeRoundAndSequence(mode: WinGoMode, nowMs: number = Date.now()) {
   const ruleset = await getActiveRuleset();
-  const schedule = getRoundSchedule(mode, nowMs, ruleset.config);
+  const cfg = WINGO_MODES[mode];
+  const durationMs = cfg.durationSeconds * 1000;
+  const cutoffSec = ruleset.config.cutoffs?.[mode] ?? cfg.cutoffSeconds;
+  const cutoffMs = cutoffSec * 1000;
 
-  const [existing] = await db
-    .select()
-    .from(gameRounds)
-    .where(eq(gameRounds.periodId, schedule.periodId))
-    .limit(1);
+  return db.transaction(async (tx) => {
+    let [seq] = await tx
+      .select()
+      .from(gamePeriodSequences)
+      .where(eq(gamePeriodSequences.mode, mode))
+      .for('update')
+      .limit(1);
 
-  if (existing) {
-    // Transition scheduled -> open once startsAt is reached
-    if (existing.status === 'scheduled' && nowMs >= existing.startsAt.getTime() && nowMs < existing.closesAt.getTime()) {
-      const [opened] = await db
-        .update(gameRounds)
-        .set({ status: 'open' })
-        .where(and(eq(gameRounds.id, existing.id), eq(gameRounds.status, 'scheduled')))
-        .returning();
-      return opened || existing;
+    if (!seq) {
+      const [latestRound] = await tx
+        .select()
+        .from(gameRounds)
+        .where(eq(gameRounds.mode, mode))
+        .orderBy(desc(gameRounds.endsAt), desc(gameRounds.id))
+        .limit(1);
+
+      if (latestRound) {
+        const initPeriod = latestRound.periodId;
+        await tx
+          .insert(gamePeriodSequences)
+          .values({
+            mode,
+            startingPeriodId: initPeriod,
+            currentPeriodId: initPeriod,
+            nextPeriodId: incrementPeriodId(initPeriod),
+            durationSeconds: cfg.durationSeconds,
+            cutoffSeconds: cutoffSec,
+            currentRoundId: latestRound.id,
+          })
+          .onConflictDoNothing({ target: gamePeriodSequences.mode });
+      } else {
+        const initialSched = getRoundSchedule(mode, nowMs, ruleset.config);
+        const { seed, hash } = generateSeedCommitment();
+        pendingSeedStore.set(initialSched.periodId, seed);
+        const initialStatus = nowMs >= initialSched.closesAt.getTime() ? 'closed' : 'open';
+
+        const [createdInit] = await tx
+          .insert(gameRounds)
+          .values({
+            periodId: initialSched.periodId,
+            mode,
+            rulesetVersion: ruleset.version,
+            status: initialStatus,
+            startsAt: initialSched.startsAt,
+            closesAt: initialSched.closesAt,
+            endsAt: initialSched.endsAt,
+            serverSeedHash: hash,
+            publicationStatus: 'scheduled',
+          })
+          .onConflictDoNothing({ target: gameRounds.periodId })
+          .returning();
+
+        const initRound =
+          createdInit ||
+          (
+            await tx
+              .select()
+              .from(gameRounds)
+              .where(eq(gameRounds.periodId, initialSched.periodId))
+              .limit(1)
+          )[0];
+
+        await tx
+          .insert(gamePeriodSequences)
+          .values({
+            mode,
+            startingPeriodId: initRound.periodId,
+            currentPeriodId: initRound.periodId,
+            nextPeriodId: incrementPeriodId(initRound.periodId),
+            durationSeconds: cfg.durationSeconds,
+            cutoffSeconds: cutoffSec,
+            currentRoundId: initRound.id,
+          })
+          .onConflictDoNothing({ target: gamePeriodSequences.mode });
+      }
+
+      [seq] = await tx
+        .select()
+        .from(gamePeriodSequences)
+        .where(eq(gamePeriodSequences.mode, mode))
+        .for('update')
+        .limit(1);
     }
-    // Update status to closed if past closesAt and still open/scheduled
-    if (
-      (existing.status === 'open' || existing.status === 'scheduled') &&
-      nowMs >= existing.closesAt.getTime() &&
-      nowMs < existing.endsAt.getTime()
-    ) {
-      const [closed] = await db
-        .update(gameRounds)
-        .set({ status: 'closed' })
-        .where(eq(gameRounds.id, existing.id))
-        .returning();
-      return closed || existing;
+
+    // Load current round tracked by this mode's independent sequence
+    let [currentRound] = seq.currentRoundId
+      ? await tx.select().from(gameRounds).where(eq(gameRounds.id, seq.currentRoundId)).limit(1)
+      : await tx.select().from(gameRounds).where(eq(gameRounds.periodId, seq.currentPeriodId)).limit(1);
+
+    if (currentRound && currentRound.mode === mode && nowMs < currentRound.endsAt.getTime()) {
+      if (
+        currentRound.status === 'scheduled' &&
+        nowMs >= currentRound.startsAt.getTime() &&
+        nowMs < currentRound.closesAt.getTime()
+      ) {
+        const [opened] = await tx
+          .update(gameRounds)
+          .set({ status: 'open' })
+          .where(and(eq(gameRounds.id, currentRound.id), eq(gameRounds.status, 'scheduled')))
+          .returning();
+        if (opened) currentRound = opened;
+      } else if (
+        (currentRound.status === 'open' || currentRound.status === 'scheduled') &&
+        nowMs >= currentRound.closesAt.getTime() &&
+        nowMs < currentRound.endsAt.getTime()
+      ) {
+        const [closed] = await tx
+          .update(gameRounds)
+          .set({ status: 'closed' })
+          .where(eq(gameRounds.id, currentRound.id))
+          .returning();
+        if (closed) currentRound = closed;
+      }
+
+      const expectedNext = incrementPeriodId(currentRound.periodId);
+      if (seq.currentPeriodId !== currentRound.periodId || seq.currentRoundId !== currentRound.id) {
+        const [synced] = await tx
+          .update(gamePeriodSequences)
+          .set({
+            currentPeriodId: currentRound.periodId,
+            nextPeriodId: expectedNext,
+            currentRoundId: currentRound.id,
+            updatedAt: new Date(nowMs),
+          })
+          .where(eq(gamePeriodSequences.mode, mode))
+          .returning();
+        if (synced) seq = synced;
+      }
+
+      return { round: currentRound, sequence: seq };
     }
-    return existing;
+
+    // Advance sequentially by exact +1 for this mode ONLY
+    let candidatePeriodId = seq.nextPeriodId || incrementPeriodId(seq.currentPeriodId);
+    const aligned = getRoundSchedule(mode, nowMs, ruleset.config);
+    const seamless =
+      currentRound &&
+      nowMs >= currentRound.endsAt.getTime() &&
+      nowMs - currentRound.endsAt.getTime() < durationMs;
+    const startsAtMs = seamless ? currentRound.endsAt.getTime() : aligned.startsAt.getTime();
+    const endsAtMs = startsAtMs + durationMs;
+    const closesAtMs = endsAtMs - cutoffMs;
+
+    let nextRound: typeof gameRounds.$inferSelect | undefined;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const [existingCandidate] = await tx
+        .select()
+        .from(gameRounds)
+        .where(eq(gameRounds.periodId, candidatePeriodId))
+        .limit(1);
+
+      if (existingCandidate) {
+        // Reuse if this exact candidate was pre-committed as 'scheduled' for THIS mode and hasn't expired
+        if (
+          existingCandidate.mode === mode &&
+          existingCandidate.status === 'scheduled' &&
+          existingCandidate.endsAt.getTime() > nowMs
+        ) {
+          const updatedStatus = nowMs >= existingCandidate.closesAt.getTime() ? 'closed' : 'open';
+          const [activated] = await tx
+            .update(gameRounds)
+            .set({ status: updatedStatus })
+            .where(eq(gameRounds.id, existingCandidate.id))
+            .returning();
+          nextRound = activated || existingCandidate;
+          break;
+        }
+        candidatePeriodId = incrementPeriodId(candidatePeriodId);
+        continue;
+      }
+
+      const { seed, hash } = generateSeedCommitment();
+      pendingSeedStore.set(candidatePeriodId, seed);
+      const status = nowMs >= closesAtMs ? 'closed' : 'open';
+
+      const [created] = await tx
+        .insert(gameRounds)
+        .values({
+          periodId: candidatePeriodId,
+          mode,
+          rulesetVersion: ruleset.version,
+          status,
+          startsAt: new Date(startsAtMs),
+          closesAt: new Date(closesAtMs),
+          endsAt: new Date(endsAtMs),
+          serverSeedHash: hash,
+          publicationStatus: 'scheduled',
+        })
+        .onConflictDoNothing({ target: gameRounds.periodId })
+        .returning();
+
+      if (created) {
+        nextRound = created;
+        break;
+      }
+      candidatePeriodId = incrementPeriodId(candidatePeriodId);
+    }
+
+    if (!nextRound) {
+      throw new Error(`Unable to allocate next sequential periodId for mode ${mode}`);
+    }
+
+    const [updatedSeq] = await tx
+      .update(gamePeriodSequences)
+      .set({
+        currentPeriodId: nextRound.periodId,
+        nextPeriodId: incrementPeriodId(nextRound.periodId),
+        currentRoundId: nextRound.id,
+        durationSeconds: cfg.durationSeconds,
+        cutoffSeconds: cutoffSec,
+        updatedAt: new Date(nowMs),
+      })
+      .where(eq(gamePeriodSequences.mode, mode))
+      .returning();
+
+    return { round: nextRound, sequence: updatedSeq || seq };
+  });
+}
+
+export async function ensureRoundForTime(mode: WinGoMode, nowMs: number = Date.now()) {
+  const { round } = await ensureModeRoundAndSequence(mode, nowMs);
+  return round;
+}
+
+export async function updateModePeriodSequence(params: {
+  mode: WinGoMode;
+  startingPeriodId: string;
+  nextPeriodId?: string;
+  adminUserId: number;
+  adminEmail: string | null;
+  ipAddress: string | null;
+}) {
+  if (!isValidPeriodId(params.startingPeriodId)) {
+    throw Object.assign(new Error('Starting period ID must be 8-32 digits.'), { statusCode: 400 });
+  }
+  if (params.nextPeriodId && !isValidPeriodId(params.nextPeriodId)) {
+    throw Object.assign(new Error('Next period ID must be 8-32 digits.'), { statusCode: 400 });
   }
 
-  const { seed, hash } = generateSeedCommitment();
-  pendingSeedStore.set(schedule.periodId, seed);
+  await ensureModeRoundAndSequence(params.mode, Date.now());
 
-  const status = nowMs >= schedule.closesAt.getTime() ? 'closed' : 'open';
+  return db.transaction(async (tx) => {
+    const [seq] = await tx
+      .select()
+      .from(gamePeriodSequences)
+      .where(eq(gamePeriodSequences.mode, params.mode))
+      .for('update')
+      .limit(1);
 
-  const [created] = await db
-    .insert(gameRounds)
-    .values({
-      periodId: schedule.periodId,
-      mode,
-      rulesetVersion: ruleset.version,
-      status,
-      startsAt: schedule.startsAt,
-      closesAt: schedule.closesAt,
-      endsAt: schedule.endsAt,
-      serverSeedHash: hash,
-      publicationStatus: 'scheduled',
-    })
-    .onConflictDoNothing({ target: gameRounds.periodId })
-    .returning();
+    if (!seq) {
+      throw Object.assign(new Error('Period sequence not initialized.'), { statusCode: 404 });
+    }
 
-  if (created) return created;
+    let nextPid = seq.nextPeriodId;
+    if (params.nextPeriodId && params.nextPeriodId.trim() !== seq.nextPeriodId) {
+      const candidate = params.nextPeriodId.trim();
+      if (candidate === seq.currentPeriodId) {
+        throw Object.assign(new Error('Next period ID cannot equal the active current period ID.'), { statusCode: 400 });
+      }
+      const [collision] = await tx
+        .select({ id: gameRounds.id })
+        .from(gameRounds)
+        .where(eq(gameRounds.periodId, candidate))
+        .limit(1);
+      if (collision) {
+        throw Object.assign(new Error(`Period ID ${candidate} already exists in game history.`), { statusCode: 409 });
+      }
+      nextPid = candidate;
+    }
 
-  const [fetched] = await db
-    .select()
-    .from(gameRounds)
-    .where(eq(gameRounds.periodId, schedule.periodId))
-    .limit(1);
-  return fetched;
+    const [updated] = await tx
+      .update(gamePeriodSequences)
+      .set({
+        startingPeriodId: params.startingPeriodId.trim(),
+        nextPeriodId: nextPid,
+        updatedByUserId: params.adminUserId,
+        updatedAt: new Date(),
+      })
+      .where(eq(gamePeriodSequences.mode, params.mode))
+      .returning();
+
+    await tx.insert(auditLogs).values({
+      actorUserId: params.adminUserId,
+      actorEmail: params.adminEmail,
+      action: 'admin.game.period_sequence_updated',
+      entityType: 'game_period_sequence',
+      entityId: params.mode,
+      detailsJson: {
+        mode: params.mode,
+        previousStartingPeriodId: seq.startingPeriodId,
+        newStartingPeriodId: updated.startingPeriodId,
+        previousNextPeriodId: seq.nextPeriodId,
+        newNextPeriodId: updated.nextPeriodId,
+        activeCurrentPeriodIdPreserved: seq.currentPeriodId,
+      },
+      ipAddress: params.ipAddress,
+    });
+
+    return updated;
+  });
 }
 
 export async function getPausedModes(): Promise<Record<WinGoMode, boolean>> {
@@ -346,10 +598,31 @@ export async function settleRoundById(roundId: number) {
 
 export async function getUpcomingRoundsPreview(mode: WinGoMode, count = 6, nowMs = Date.now()) {
   const ruleset = await getActiveRuleset();
-  const durationMs = WINGO_MODES[mode].durationSeconds * 1000;
-  const schedules = [];
-  for (let i = 1; i <= count; i++) {
-    schedules.push(getRoundSchedule(mode, nowMs + i * durationMs, ruleset.config));
+  const cfg = WINGO_MODES[mode];
+  const durationMs = cfg.durationSeconds * 1000;
+  const cutoffMs = (ruleset.config.cutoffs?.[mode] ?? cfg.cutoffSeconds) * 1000;
+  const { round: currentRound, sequence } = await ensureModeRoundAndSequence(mode, nowMs);
+
+  const schedules: Array<{
+    periodId: string;
+    startsAt: Date;
+    closesAt: Date;
+    endsAt: Date;
+  }> = [];
+
+  let pid = sequence.nextPeriodId || incrementPeriodId(currentRound.periodId);
+  let startMs = currentRound.endsAt.getTime();
+  for (let i = 0; i < count; i++) {
+    const endMs = startMs + durationMs;
+    const closeMs = endMs - cutoffMs;
+    schedules.push({
+      periodId: pid,
+      startsAt: new Date(startMs),
+      closesAt: new Date(closeMs),
+      endsAt: new Date(endMs),
+    });
+    pid = incrementPeriodId(pid);
+    startMs = endMs;
   }
   const periodIds = schedules.map((s) => s.periodId);
   const existingRows =
@@ -902,7 +1175,7 @@ export async function settleDueRounds(nowMs: number = Date.now()) {
 export async function getLiveModeState(mode: WinGoMode) {
   const nowMs = Date.now();
   await settleDueRounds(nowMs);
-  const activeRound = await ensureRoundForTime(mode, nowMs);
+  const { round: activeRound, sequence } = await ensureModeRoundAndSequence(mode, nowMs);
   const [ruleset, modePaused] = await Promise.all([getActiveRuleset(), isModePaused(mode)]);
 
   const recentRounds = await db
@@ -926,6 +1199,14 @@ export async function getLiveModeState(mode: WinGoMode) {
     gameType: mode,
     modePaused,
     modeConfig: WINGO_MODES[mode],
+    sequence: {
+      mode,
+      startingPeriodId: sequence.startingPeriodId,
+      currentPeriodId: activeRound.periodId,
+      nextPeriodId: sequence.nextPeriodId,
+      durationSeconds: WINGO_MODES[mode].durationSeconds,
+      cutoffSeconds: WINGO_MODES[mode].cutoffSeconds,
+    },
     ruleset: {
       version: ruleset.version,
       ownerApprovedForProd: ruleset.ownerApprovedForProd,
@@ -936,6 +1217,8 @@ export async function getLiveModeState(mode: WinGoMode) {
       gameType: mode,
       roundId: activeRound.periodId,
       periodId: activeRound.periodId,
+      nextPeriodId: sequence.nextPeriodId,
+      startingPeriodId: sequence.startingPeriodId,
       status: roundStatus,
       roundStatus,
       resultStatus: activeRound.publicationStatus || 'scheduled',
@@ -964,4 +1247,31 @@ export async function getLiveModeState(mode: WinGoMode) {
       serverSeedReveal: r.serverSeedReveal,
     })),
   };
+}
+
+let schedulerTimer: NodeJS.Timeout | null = null;
+let schedulerBusy = false;
+
+export function startRoundScheduler() {
+  if (schedulerTimer) return;
+  const modes: WinGoMode[] = ['30s', '1m', '3m', '5m'];
+  const tick = async () => {
+    if (schedulerBusy) return;
+    schedulerBusy = true;
+    try {
+      const nowMs = Date.now();
+      await settleDueRounds(nowMs);
+      for (const m of modes) {
+        await ensureModeRoundAndSequence(m, nowMs);
+      }
+    } catch (err) {
+      console.error('Background round scheduler tick error:', err);
+    } finally {
+      schedulerBusy = false;
+    }
+  };
+  tick().catch(() => {});
+  schedulerTimer = setInterval(() => {
+    tick().catch(() => {});
+  }, 1000);
 }
