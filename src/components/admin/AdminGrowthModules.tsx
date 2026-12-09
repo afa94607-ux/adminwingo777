@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2, Search, X, ChevronLeft, ChevronRight, ArrowUpDown } from 'lucide-react';
 import { apiFetch, formatCurrency } from '../../lib/api';
 import { at, type AdminLang } from './adminI18n';
 
@@ -102,50 +102,203 @@ export function AdminReferralsModule({
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
   const [items, setItems] = useState<any[]>([]);
+  const [searchInput, setSearchInput] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  const [loading, setLoading] = useState(false);
+
+  // Debounce search while typing
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const trimmed = searchInput.trim();
+      setAppliedSearch((prev) => {
+        if (prev !== trimmed) setPage(1);
+        return trimmed;
+      });
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchInput]);
+
+  const loadReferrals = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        page: String(page),
+        pageSize: String(pageSize),
+        sortDir,
+      });
+      if (appliedSearch) qs.set('search', appliedSearch);
+      const res = await apiFetch(`/api/admin/referrals?${qs.toString()}`);
+      setItems(res.items || []);
+      setTotal(res.total ?? (res.items || []).length);
+      setTotalPages(res.totalPages ?? 1);
+    } catch (e: any) {
+      onNotify(e?.message || 'Unable to load referrals', true);
+    } finally {
+      setLoading(false);
+    }
+  }, [appliedSearch, page, pageSize, sortDir, onNotify]);
 
   useEffect(() => {
-    apiFetch('/api/admin/referrals')
-      .then((res) => setItems(res.items || []))
-      .catch((e) => onNotify(e?.message || 'Unable to load referrals', true));
-  }, [onNotify]);
+    loadReferrals();
+  }, [loadReferrals]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = searchInput.trim();
+    if (trimmed !== appliedSearch) {
+      setPage(1);
+      setAppliedSearch(trimmed);
+    } else {
+      loadReferrals();
+    }
+  };
+
+  const handleClear = () => {
+    setSearchInput('');
+    setAppliedSearch('');
+    setPage(1);
+  };
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="bg-slate-50 text-slate-500 border-b border-slate-100">
-              <th className="py-3 px-4 font-semibold">Referred Player</th>
-              <th className="py-3 px-3 font-semibold">Contact</th>
-              <th className="py-3 px-3 font-semibold">Referrer</th>
-              <th className="py-3 px-3 font-semibold">Code Used</th>
-              <th className="py-3 px-3 font-semibold">{at(adminLang, 'status')}</th>
-              <th className="py-3 px-4 font-semibold">Joined</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {items.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="py-10 text-center text-slate-400">
-                  {at(adminLang, 'no_records')}
-                </td>
+    <div className="space-y-4">
+      {/* Professional Search Bar */}
+      <form
+        onSubmit={handleSearchSubmit}
+        className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 text-xs"
+      >
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Search username, email, referral code or referrer..."
+            aria-label="Search username, email, referral code or referrer..."
+            className="w-full h-9 pl-9 pr-8 rounded-xl bg-slate-50 border border-slate-200 focus:outline-none focus:border-[#D92D20]"
+          />
+          {searchInput && (
+            <button
+              type="button"
+              onClick={handleClear}
+              aria-label="Clear search"
+              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="submit"
+            disabled={loading}
+            className="h-9 px-4 rounded-xl bg-[#D92D20] hover:bg-[#B42318] text-white font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>{at(adminLang, 'search')}</span>
+          </button>
+          {(searchInput || appliedSearch) && (
+            <button
+              type="button"
+              onClick={handleClear}
+              className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      </form>
+
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <div>
+            Showing <strong className="text-slate-900 font-mono-num">{total}</strong>{' '}
+            {appliedSearch ? `matching referral(s) for "${appliedSearch}"` : 'total referral(s)'}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+            <span>Joined: {sortDir === 'desc' ? 'Newest' : 'Oldest'}</span>
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 text-slate-500 border-b border-slate-100">
+                <th className="py-3 px-4 font-semibold">Referred Player</th>
+                <th className="py-3 px-3 font-semibold">Contact</th>
+                <th className="py-3 px-3 font-semibold">Referrer</th>
+                <th className="py-3 px-3 font-semibold">Code Used</th>
+                <th className="py-3 px-3 font-semibold">{at(adminLang, 'status')}</th>
+                <th className="py-3 px-4 font-semibold">Joined</th>
               </tr>
-            ) : (
-              items.map((r) => (
-                <tr key={r.referred_user_id} className="hover:bg-slate-50/70">
-                  <td className="py-3 px-4 font-bold text-slate-900">{r.referred_name}</td>
-                  <td className="py-3 px-3 text-slate-500">{r.referred_email || r.referred_phone || '—'}</td>
-                  <td className="py-3 px-3 font-semibold text-slate-800">{r.referrer_name}</td>
-                  <td className="py-3 px-3 font-mono-num text-slate-600">{r.referrer_code}</td>
-                  <td className="py-3 px-3 capitalize">{r.referred_status}</td>
-                  <td className="py-3 px-4 font-mono-num text-slate-400">
-                    {new Date(r.joined_at).toLocaleString()}
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading && items.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-slate-400">
+                    ...
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-slate-500 font-medium">
+                    No matching referrals found
+                  </td>
+                </tr>
+              ) : (
+                items.map((r) => (
+                  <tr key={r.referred_user_id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-bold text-slate-900">{r.referred_name}</td>
+                    <td className="py-3 px-3 text-slate-500">{r.referred_email || r.referred_phone || '—'}</td>
+                    <td className="py-3 px-3 font-semibold text-slate-800">{r.referrer_name}</td>
+                    <td className="py-3 px-3 font-mono-num text-slate-600">{r.referrer_code}</td>
+                    <td className="py-3 px-3 capitalize">{r.referred_status}</td>
+                    <td className="py-3 px-4 font-mono-num text-slate-400">
+                      {new Date(r.joined_at).toLocaleString()}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <div>
+            Page <strong className="text-slate-900">{page}</strong> of{' '}
+            <strong className="text-slate-900">{totalPages}</strong> ·{' '}
+            <span className="font-mono-num">{total}</span> record(s)
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={page <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={page >= totalPages || loading}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold"
+            >
+              Next
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -919,25 +919,71 @@ adminFinanceSystemRouter.patch(
 adminFinanceSystemRouter.get(
   '/referrals',
   requireAdmin(['super_admin', 'admin', 'finance']),
-  async (_req, res) => {
+  async (req, res) => {
     try {
-      const rows = await db.execute(sql`
-        SELECT
-          child.id AS referred_user_id,
-          child.display_name AS referred_name,
-          child.email AS referred_email,
-          child.phone AS referred_phone,
-          child.status AS referred_status,
-          child.created_at AS joined_at,
-          parent.id AS referrer_user_id,
-          parent.display_name AS referrer_name,
-          parent.invite_code AS referrer_code
-        FROM users child
-        INNER JOIN users parent ON child.referred_by_id = parent.id
-        ORDER BY child.created_at DESC
-        LIMIT 100
-      `);
-      return res.json({ items: rows.rows });
+      const rawSearch = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+      const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+      const pageSize = Math.min(100, Math.max(10, parseInt(String(req.query.pageSize || '25'), 10) || 25));
+      const sortDir = String(req.query.sortDir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const offset = (page - 1) * pageSize;
+
+      const escapedSearch = rawSearch.replace(/[\\%_]/g, (m) => `\\${m}`);
+      const likePattern = `%${escapedSearch}%`;
+      const whereClause = rawSearch
+        ? sql`WHERE (
+            COALESCE(child.username, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(child.display_name, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(child.email, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(child.invite_code, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(parent.username, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(parent.display_name, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(parent.invite_code, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(mc.invite_code_used, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(mc.combined_invite_code, '') ILIKE ${likePattern} ESCAPE '\\'
+          )`
+        : sql``;
+
+      const orderSql = sortDir === 'asc' ? sql`ORDER BY child.created_at ASC` : sql`ORDER BY child.created_at DESC`;
+
+      const [countRes, rows] = await Promise.all([
+        db.execute(sql`
+          SELECT count(*)::int AS total
+          FROM users child
+          INNER JOIN users parent ON child.referred_by_id = parent.id
+          LEFT JOIN master_customers mc ON mc.player_id = child.id
+          ${whereClause}
+        `),
+        db.execute(sql`
+          SELECT
+            child.id AS referred_user_id,
+            COALESCE(child.username, child.display_name) AS referred_name,
+            child.username AS referred_username,
+            child.email AS referred_email,
+            child.phone AS referred_phone,
+            child.status AS referred_status,
+            child.created_at AS joined_at,
+            parent.id AS referrer_user_id,
+            COALESCE(parent.username, parent.display_name) AS referrer_name,
+            parent.username AS referrer_username,
+            COALESCE(mc.invite_code_used, parent.invite_code) AS referrer_code
+          FROM users child
+          INNER JOIN users parent ON child.referred_by_id = parent.id
+          LEFT JOIN master_customers mc ON mc.player_id = child.id
+          ${whereClause}
+          ${orderSql}
+          LIMIT ${pageSize}
+          OFFSET ${offset}
+        `),
+      ]);
+
+      const total = Number((countRes.rows[0] as any)?.total ?? 0);
+      return res.json({
+        items: rows.rows,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      });
     } catch (error) {
       console.error('Admin referrals error:', error);
       return res.status(500).json({ error: 'Unable to load referrals.' });
