@@ -14,8 +14,72 @@ import {
   RefreshCw,
   FileSearch,
   X,
+  GitBranch,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+
+interface AdminNetworkTreeNode {
+  id: string;
+  playerId: number | null;
+  label: string;
+  referralCode: string;
+  combinedCode: string;
+  level: number;
+  status: string;
+  isVerified: boolean;
+  registeredAt: string | null;
+  children: AdminNetworkTreeNode[];
+}
+
+function AdminTreeBranch({
+  node,
+  expanded,
+  onToggle,
+  depth = 0,
+}: {
+  node: AdminNetworkTreeNode;
+  expanded: Set<string>;
+  onToggle: (id: string) => void;
+  depth?: number;
+}) {
+  const hasChildren = node.children && node.children.length > 0;
+  const isOpen = expanded.has(node.id);
+  return (
+    <div className={depth > 0 ? 'ml-5 pl-3 border-l border-slate-200' : ''}>
+      <div className="py-1 flex items-center gap-1.5 text-xs">
+        {hasChildren ? (
+          <button
+            type="button"
+            onClick={() => onToggle(node.id)}
+            className="w-5 h-5 rounded hover:bg-slate-100 flex items-center justify-center text-slate-500 shrink-0"
+          >
+            {isOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+          </button>
+        ) : (
+          <span className="w-5 h-5 inline-block shrink-0" />
+        )}
+        <span
+          className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+            node.level === 0
+              ? 'bg-[#D92D20] text-white'
+              : node.level === 1
+                ? 'bg-orange-100 text-[#B90808]'
+                : 'bg-slate-100 text-slate-700'
+          }`}
+        >
+          {node.level === 0 ? 'MASTER' : `L${node.level}`}
+        </span>
+        <span className="font-semibold text-slate-900">{node.label}</span>
+        <span className="font-mono text-[11px] text-slate-500">({node.combinedCode})</span>
+      </div>
+      {hasChildren && isOpen && node.children.map((c) => (
+        <AdminTreeBranch key={c.id} node={c} expanded={expanded} onToggle={onToggle} depth={depth + 1} />
+      ))}
+    </div>
+  );
+}
 
 interface MasterRecord {
   id: number;
@@ -91,6 +155,34 @@ export function AdminMasterPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [networkModal, setNetworkModal] = useState<any>(null);
+  const [networkLoading, setNetworkLoading] = useState(false);
+  const [networkSearch, setNetworkSearch] = useState('');
+  const [networkLevel, setNetworkLevel] = useState('all');
+  const [networkExpanded, setNetworkExpanded] = useState<Set<string>>(() => new Set());
+
+  const collectTreeIds = (n: AdminNetworkTreeNode | undefined, out = new Set<string>()): Set<string> => {
+    if (!n) return out;
+    out.add(n.id);
+    n.children.forEach((c) => collectTreeIds(c, out));
+    return out;
+  };
+
+  const openReferralNetwork = useCallback(async (masterId: number, searchVal = '', levelVal = 'all') => {
+    setNetworkLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (searchVal.trim()) qs.set('search', searchVal.trim());
+      if (levelVal !== 'all') qs.set('level', levelVal);
+      const res = await apiFetch(`/api/admin/masters/${masterId}/referral-network?${qs.toString()}`);
+      setNetworkModal(res);
+      setNetworkExpanded(collectTreeIds(res.tree));
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to load Master referral network', true);
+    } finally {
+      setNetworkLoading(false);
+    }
+  }, [onNotify]);
 
   // Create Master modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -475,6 +567,18 @@ export function AdminMasterPanel({
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                        <button
+                          onClick={() => {
+                            setNetworkSearch('');
+                            setNetworkLevel('all');
+                            openReferralNetwork(m.id, '', 'all');
+                          }}
+                          title="Referral Network & Tree"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#D92D20] border border-orange-200 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <GitBranch className="w-3.5 h-3.5" />
+                          Network
+                        </button>
                         <button
                           onClick={() => {
                             setEditCodeMaster(m);
@@ -879,6 +983,136 @@ export function AdminMasterPanel({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Master Referral Network & Tree Modal */}
+      {networkModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden text-xs">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Master Referral Network — {networkModal.master.username} ({networkModal.master.inviteCode})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Authoritative shared hierarchy · Total: {networkModal.summary.totalCustomers} · Direct: {networkModal.summary.directReferrals} · Indirect: {networkModal.summary.indirectReferrals}
+                </p>
+              </div>
+              <button
+                onClick={() => setNetworkModal(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Original Invite Code</div>
+                  <div className="font-mono font-bold text-[#D92D20] text-sm mt-0.5">{networkModal.master.inviteCode}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Total Network</div>
+                  <div className="font-mono font-bold text-slate-900 text-sm mt-0.5">{networkModal.summary.totalCustomers}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Direct Referrals (L1)</div>
+                  <div className="font-mono font-bold text-emerald-700 text-sm mt-0.5">{networkModal.summary.directReferrals}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Indirect Referrals (L2+)</div>
+                  <div className="font-mono font-bold text-blue-700 text-sm mt-0.5">{networkModal.summary.indirectReferrals}</div>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+                <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <GitBranch className="w-4 h-4 text-[#D92D20]" /> Complete Referral Tree
+                </div>
+                <div className="max-h-56 overflow-y-auto">
+                  <AdminTreeBranch
+                    node={networkModal.tree}
+                    expanded={networkExpanded}
+                    onToggle={(id) =>
+                      setNetworkExpanded((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(id)) next.delete(id);
+                        else next.add(id);
+                        return next;
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 items-center">
+                <input
+                  type="text"
+                  value={networkSearch}
+                  onChange={(e) => setNetworkSearch(e.target.value)}
+                  placeholder="Search username, ID, or code..."
+                  className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200 flex-1 min-w-[200px]"
+                />
+                <select
+                  value={networkLevel}
+                  onChange={(e) => setNetworkLevel(e.target.value)}
+                  className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+                >
+                  <option value="all">Level: All</option>
+                  <option value="1">Level 1</option>
+                  <option value="2">Level 2</option>
+                  <option value="3">Level 3</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={networkLoading}
+                  onClick={() => openReferralNetwork(networkModal.master.id, networkSearch, networkLevel)}
+                  className="h-9 px-4 rounded-lg bg-[#D92D20] text-white font-semibold"
+                >
+                  {networkLoading ? '...' : 'Filter'}
+                </button>
+              </div>
+
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-500 border-b border-slate-100">
+                      <th className="py-2.5 px-3 font-semibold">ID</th>
+                      <th className="py-2.5 px-3 font-semibold">Username</th>
+                      <th className="py-2.5 px-3 font-semibold">Immediate Inviter</th>
+                      <th className="py-2.5 px-3 font-semibold">Original Master</th>
+                      <th className="py-2.5 px-3 font-semibold">Combined Code</th>
+                      <th className="py-2.5 px-3 font-semibold">Level</th>
+                      <th className="py-2.5 px-3 font-semibold">Status</th>
+                      <th className="py-2.5 px-3 font-semibold">Registered</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {networkModal.items.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-8 text-center text-slate-400">No customers match filter.</td>
+                      </tr>
+                    ) : (
+                      networkModal.items.map((c: any) => (
+                        <tr key={c.playerId} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 font-mono font-bold">#{c.playerId}</td>
+                          <td className="py-2 px-3 font-semibold text-slate-900">{c.username}</td>
+                          <td className="py-2 px-3">{c.immediateInviterUsername} ({c.immediateInviterCode})</td>
+                          <td className="py-2 px-3 font-mono text-[#D92D20] font-semibold">{c.originalMasterCode}</td>
+                          <td className="py-2 px-3 font-mono">{c.combinedInviteCode}</td>
+                          <td className="py-2 px-3 font-bold">L{c.referralLevel}</td>
+                          <td className="py-2 px-3">{c.accountStatus}</td>
+                          <td className="py-2 px-3 text-slate-500">{new Date(c.registeredAt).toLocaleString()}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       )}

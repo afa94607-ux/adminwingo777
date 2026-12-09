@@ -22,6 +22,7 @@ import {
   verifyPassword,
 } from '../crypto.ts';
 import { requireAuth, requireAdmin, type AuthenticatedRequest } from '../auth.ts';
+import { getMaster1NetworkReport } from '../master1Referral.ts';
 
 const MASTER_INVITE_BASE_URL = 'https://wingo777.win/?invite=';
 const masterAuthLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 30, label: 'master-auth' });
@@ -845,6 +846,49 @@ masterRouter.get('/game-results', requireMasterAuth, async (req: MasterAuthentic
   }
 });
 
+masterRouter.get('/referral-network', requireMasterAuth, async (req: MasterAuthenticatedRequest, res) => {
+  const master = req.masterAccount!;
+  try {
+    const report = await getMaster1NetworkReport({
+      masterId: master.id,
+      search: String(req.query.search || ''),
+      level: String(req.query.level || 'all'),
+      status: String(req.query.status || 'all'),
+      relation: (String(req.query.relation || 'all') as 'all' | 'direct' | 'indirect'),
+      dateFrom: String(req.query.dateFrom || ''),
+      dateTo: String(req.query.dateTo || ''),
+    });
+    return res.json(report);
+  } catch (error: any) {
+    console.error('Master referral network error:', error);
+    return res.status(error?.statusCode || 500).json({ error: error?.message || 'Unable to load referral network.' });
+  }
+});
+
+masterRouter.get(
+  '/referral-network/customer/:playerId',
+  requireMasterAuth,
+  async (req: MasterAuthenticatedRequest, res) => {
+    const master = req.masterAccount!;
+    const playerId = parseInt(req.params.playerId, 10);
+    if (!Number.isInteger(playerId)) {
+      return res.status(400).json({ error: 'Invalid customer ID.' });
+    }
+    try {
+      const full = await getMaster1NetworkReport({ masterId: master.id });
+      const customer = full.items.find((c) => c.playerId === playerId);
+      if (!customer) {
+        return res.status(404).json({ error: 'Customer not found in your referral network.' });
+      }
+      const downstream = full.items.filter((c) => c.immediateInviterId === playerId);
+      return res.json({ customer, downstream });
+    } catch (error) {
+      console.error('Master referral customer detail error:', error);
+      return res.status(500).json({ error: 'Unable to load customer referral details.' });
+    }
+  }
+);
+
 masterRouter.post('/change-password', requireMasterAuth, async (req: MasterAuthenticatedRequest, res) => {
   const schema = z.object({
     currentPassword: z.string().min(1, 'Current password is required.'),
@@ -1107,6 +1151,28 @@ masterAdminRouter.get('/:id/customers', async (req, res) => {
   } catch (error) {
     console.error('Admin master customers error:', error);
     return res.status(500).json({ error: 'Unable to load Master customers.' });
+  }
+});
+
+masterAdminRouter.get('/:id/referral-network', async (req, res) => {
+  const masterId = parseInt(req.params.id, 10);
+  if (!Number.isInteger(masterId)) {
+    return res.status(400).json({ error: 'Invalid Master ID.' });
+  }
+  try {
+    const report = await getMaster1NetworkReport({
+      masterId,
+      search: String(req.query.search || ''),
+      level: String(req.query.level || 'all'),
+      status: String(req.query.status || 'all'),
+      relation: (String(req.query.relation || 'all') as 'all' | 'direct' | 'indirect'),
+      dateFrom: String(req.query.dateFrom || ''),
+      dateTo: String(req.query.dateTo || ''),
+    });
+    return res.json(report);
+  } catch (error: any) {
+    console.error('Admin master referral network error:', error);
+    return res.status(error?.statusCode || 500).json({ error: error?.message || 'Unable to load Master referral network.' });
   }
 });
 

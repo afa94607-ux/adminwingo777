@@ -7,11 +7,14 @@ import {
   depositRequests,
   giftCodes,
   giftRedemptions,
+  masterAccounts,
+  masterCustomers,
   supportMessages,
   supportTickets,
   users,
   wallets,
 } from '../../db/schema.ts';
+import { isMaster1InviteCode } from '../master1Referral.ts';
 import { createRateLimiter, generateRef } from '../crypto.ts';
 import { applyWalletMutationTx, recordAuditLog } from '../ledger.ts';
 import { formatMoney } from '../rules.ts';
@@ -140,8 +143,33 @@ communityRouter.get('/agency/dashboard', requireAuth, async (req: AuthenticatedR
       .orderBy(desc(commissions.createdAt))
       .limit(40);
 
+    // Check whether this player belongs to Master 1 referral network
+    const [m1Row] = await db
+      .select({
+        masterId: masterCustomers.masterId,
+        masterInviteCode: masterAccounts.inviteCode,
+        referralLevel: masterCustomers.referralLevel,
+        immediateInviterCode: masterCustomers.immediateInviterCode,
+        combinedInviteCode: masterCustomers.combinedInviteCode,
+      })
+      .from(masterCustomers)
+      .innerJoin(masterAccounts, eq(masterCustomers.masterId, masterAccounts.id))
+      .where(eq(masterCustomers.playerId, userId))
+      .limit(1);
+
+    const inMaster1Network = Boolean(m1Row && isMaster1InviteCode(m1Row.masterInviteCode));
+    const userOwnCode = req.authUser!.inviteCode;
+    const combinedInviteCode = inMaster1Network ? `${m1Row!.masterInviteCode}-${userOwnCode}` : null;
+
     return res.json({
-      inviteCode: req.authUser!.inviteCode,
+      inviteCode: userOwnCode,
+      isMaster1Network: inMaster1Network,
+      originalMasterCode: inMaster1Network ? m1Row!.masterInviteCode : null,
+      combinedInviteCode,
+      combinedInviteLink: combinedInviteCode
+        ? `https://wingo777.win/?invite=${encodeURIComponent(combinedInviteCode)}`
+        : null,
+      referralLevel: m1Row?.referralLevel ?? null,
       yesterdayCommission: yesterdayCommRow?.total || '0.00',
       totalCommission: totalCommRow?.total || '0.00',
       activeMembers,

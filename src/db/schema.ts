@@ -434,6 +434,14 @@ export const masterCustomers = pgTable('master_customers', {
     .notNull()
     .unique(),
   inviteCodeUsed: text('invite_code_used').notNull(),
+  originalMasterCode: text('original_master_code'),
+  immediateInviterId: integer('immediate_inviter_id').references(() => users.id),
+  immediateInviterCode: text('immediate_inviter_code'),
+  customerReferralCode: text('customer_referral_code'),
+  combinedInviteCode: text('combined_invite_code'),
+  referralLevel: integer('referral_level').notNull().default(1),
+  referralSource: text('referral_source').notNull().default('direct'),
+  attributionStatus: text('attribution_status').notNull().default('active'),
   attributedAt: timestamp('attributed_at').defaultNow().notNull(),
 });
 

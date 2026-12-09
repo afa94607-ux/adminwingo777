@@ -31,6 +31,11 @@ import {
   type AuthenticatedRequest,
 } from '../auth.ts';
 import {
+  allocateMaster1CustomerCodeTx,
+  isMaster1InviteCode,
+  resolveInvitationCode,
+} from '../master1Referral.ts';
+import {
   checkTwilioSmsOtp,
   getVerificationProviderSummary,
   inferCountryIsoFromCode,
@@ -89,7 +94,7 @@ const registerSchema = z.object({
   displayName: z.string().trim().min(2).max(50).optional(),
   password: z.string().min(8, 'Password must be at least 8 characters').max(128),
   confirmPassword: z.string().min(8).max(128),
-  inviteCode: z.string().trim().max(32).optional().or(z.literal('')),
+  inviteCode: z.string().trim().max(64).optional().or(z.literal('')),
   acceptedTerms: z.literal(true, { message: 'You must accept the Privacy Policy and Terms.' }),
   ageConfirmed: z.literal(true, { message: 'You must confirm you meet legal age requirements.' }),
   jurisdictionCode: z.string().trim().min(2).max(12).default('IN'),
@@ -193,49 +198,21 @@ authRouter.get('/invite-info', async (req, res) => {
   }
 
   try {
-    const [master] = await db
-      .select({
-        inviteCode: masterAccounts.inviteCode,
-        status: masterAccounts.status,
-      })
-      .from(masterAccounts)
-      .where(sql`LOWER(${masterAccounts.inviteCode}) = LOWER(${rawCode})`)
-      .limit(1);
-
-    if (master) {
-      if (master.status === 'active') {
-        return res.json({
-          valid: true,
-          type: 'master1',
-          inviteCode: master.inviteCode,
-          label: 'Official Master 1 Invitation',
-        });
-      }
+    const resolved = await resolveInvitationCode(rawCode);
+    if (!resolved.valid) {
       return res.json({
         valid: false,
-        type: 'master1',
-        reason: 'This Master invitation code is currently inactive.',
+        type: resolved.type,
+        reason: resolved.reason || 'Invalid or inactive invitation code.',
       });
     }
-
-    const [referrer] = await db
-      .select({
-        inviteCode: users.inviteCode,
-        status: users.status,
-      })
-      .from(users)
-      .where(eq(users.inviteCode, rawCode.toUpperCase()))
-      .limit(1);
-
-    if (referrer && referrer.status !== 'suspended') {
-      return res.json({
-        valid: true,
-        type: 'player',
-        inviteCode: referrer.inviteCode,
-      });
-    }
-
-    return res.json({ valid: false, type: null });
+    return res.json({
+      valid: true,
+      type: resolved.type,
+      kind: resolved.kind,
+      inviteCode: resolved.inviteCode,
+      label: resolved.label,
+    });
   } catch (error) {
     console.error('Invite info lookup error:', error);
     return res.status(500).json({ valid: false, type: null, error: 'Unable to validate invitation code.' });
@@ -458,43 +435,14 @@ authRouter.post('/register', authLimiter, async (req, res) => {
       return res.status(409).json({ error: 'An account with this phone number, email, or username already exists.' });
     }
 
-    // Validate optional referral or Master 1 invite code
-    let referredById: number | null = null;
-    let attributedMaster: { id: number; username: string; inviteCode: string } | null = null;
+    // Validate optional referral or Master 1 (direct or combined) invite code
     const rawInviteCode = data.inviteCode?.trim();
-    if (rawInviteCode) {
-      const [master] = await db
-        .select({
-          id: masterAccounts.id,
-          username: masterAccounts.username,
-          inviteCode: masterAccounts.inviteCode,
-          status: masterAccounts.status,
-        })
-        .from(masterAccounts)
-        .where(sql`LOWER(${masterAccounts.inviteCode}) = LOWER(${rawInviteCode})`)
-        .limit(1);
-
-      if (master) {
-        if (master.status !== 'active') {
-          return res.status(400).json({ error: 'Invalid or inactive Master invitation code.' });
-        }
-        attributedMaster = {
-          id: master.id,
-          username: master.username,
-          inviteCode: master.inviteCode,
-        };
-      } else {
-        const [referrer] = await db
-          .select({ id: users.id, status: users.status })
-          .from(users)
-          .where(eq(users.inviteCode, rawInviteCode.toUpperCase()))
-          .limit(1);
-        if (!referrer || referrer.status === 'suspended') {
-          return res.status(400).json({ error: 'Invalid or inactive invitation code.' });
-        }
-        referredById = referrer.id;
-      }
+    const resolvedInvite = await resolveInvitationCode(rawInviteCode);
+    if (!resolvedInvite.valid) {
+      return res.status(400).json({ error: resolvedInvite.reason || 'Invalid or inactive invitation code.' });
     }
+    const referredById: number | null = resolvedInvite.referredById;
+    const attributedMaster = resolvedInvite.attributedMaster ?? null;
 
     const fullPhone = null;
     const providers = await getVerificationProviderStatus();
@@ -557,6 +505,11 @@ authRouter.post('/register', authLimiter, async (req, res) => {
       normalizedEmail.split('@')[0];
 
     const created = await db.transaction(async (tx) => {
+      const isMaster1Attribution = Boolean(attributedMaster && isMaster1InviteCode(attributedMaster.inviteCode));
+      const assignedInviteCode = isMaster1Attribution
+        ? await allocateMaster1CustomerCodeTx(tx)
+        : generateInviteCode();
+
       const [newUser] = await tx
         .insert(users)
         .values({
@@ -575,7 +528,7 @@ authRouter.post('/register', authLimiter, async (req, res) => {
           verifiedAt: otpVerified ? new Date() : null,
           ageConfirmed: true,
           jurisdictionCode: data.jurisdictionCode.toUpperCase(),
-          inviteCode: generateInviteCode(),
+          inviteCode: assignedInviteCode,
           referredById,
         })
         .returning();
@@ -598,10 +551,22 @@ authRouter.post('/register', authLimiter, async (req, res) => {
         .onConflictDoNothing();
 
       if (attributedMaster) {
+        const combinedCode = isMaster1InviteCode(attributedMaster.inviteCode)
+          ? `${attributedMaster.inviteCode}-${newUser.inviteCode}`
+          : newUser.inviteCode;
+
         await tx.insert(masterCustomers).values({
           masterId: attributedMaster.id,
           playerId: newUser.id,
-          inviteCodeUsed: attributedMaster.inviteCode,
+          inviteCodeUsed: resolvedInvite.inviteCodeUsed || attributedMaster.inviteCode,
+          originalMasterCode: attributedMaster.inviteCode,
+          immediateInviterId: referredById,
+          immediateInviterCode: resolvedInvite.immediateInviterCode || attributedMaster.inviteCode,
+          customerReferralCode: newUser.inviteCode,
+          combinedInviteCode: combinedCode,
+          referralLevel: resolvedInvite.referralLevel || 1,
+          referralSource: resolvedInvite.referralSource || 'master1_direct',
+          attributionStatus: 'active',
         });
 
         await tx.insert(masterAuditLogs).values({
@@ -610,7 +575,13 @@ authRouter.post('/register', authLimiter, async (req, res) => {
           detailsJson: {
             playerId: newUser.id,
             playerUsername: newUser.username || newUser.email || `player_${newUser.id}`,
-            inviteCodeUsed: attributedMaster.inviteCode,
+            inviteCodeUsed: resolvedInvite.inviteCodeUsed || attributedMaster.inviteCode,
+            originalMasterCode: attributedMaster.inviteCode,
+            immediateInviterId: referredById,
+            immediateInviterCode: resolvedInvite.immediateInviterCode || attributedMaster.inviteCode,
+            customerReferralCode: newUser.inviteCode,
+            combinedInviteCode: combinedCode,
+            referralLevel: resolvedInvite.referralLevel || 1,
             registrationMethod: data.method,
           },
           ipAddress: req.ip ?? null,
