@@ -907,12 +907,17 @@ export function AdminResultManagementPanel({
 
               {canMutate && (
                 <form onSubmit={handleSubmitLiveVerify} className="space-y-4">
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
-                    <div className="lg:col-span-5">
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        {at(adminLang, 'live_winning_num')}
-                      </label>
-                      <div className="grid grid-cols-5 gap-1.5">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                    <div className="lg:col-span-7 bg-[#121826] rounded-2xl p-4 border border-purple-500/40 shadow-sm space-y-2.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-purple-200 uppercase tracking-wide">
+                          Authorized Result Control · {at(adminLang, 'live_winning_num')}
+                        </span>
+                        <span className="font-mono-num text-[11px] text-purple-300">
+                          #{targetLiveRound.periodId}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                         {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => {
                           const meta = classifyDisplay(n);
                           const selected = displayLiveNumber === n;
@@ -923,20 +928,23 @@ export function AdminResultManagementPanel({
                               disabled={targetEntryLocked}
                               onClick={() => setLiveEntryNumber(n)}
                               title={`${n} · ${meta.colors} · ${meta.size} · ${meta.parity}`}
-                              className={`p-1.5 rounded-xl border transition cursor-pointer disabled:opacity-40 flex flex-col items-center gap-0.5 ${
+                              className={`p-2 rounded-xl border transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed flex flex-col items-center gap-1 ${
                                 selected
-                                  ? 'bg-[#D92D20] text-white border-[#D92D20] shadow-xs'
-                                  : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                                  ? 'bg-purple-600/30 border-purple-400 ring-2 ring-purple-500/50 text-white shadow-md'
+                                  : 'bg-slate-900/80 border-purple-500/30 text-slate-200 hover:border-purple-400 hover:bg-purple-950/40'
                               }`}
                             >
                               <span
-                                className={`w-6 h-6 rounded-full inline-flex items-center justify-center text-xs font-extrabold font-mono-num ${
-                                  selected ? 'bg-white text-[#D92D20]' : numberDotClass(n)
-                                }`}
+                                className={`w-8 h-8 rounded-full inline-flex items-center justify-center text-sm font-extrabold font-mono-num shadow-xs ${numberDotClass(
+                                  n
+                                )}`}
                               >
                                 {n}
                               </span>
-                              <span className={`text-[9px] font-semibold leading-tight ${selected ? 'text-white/95' : 'text-slate-500'}`}>
+                              <span className="text-[10px] font-bold text-purple-200 leading-tight">
+                                {meta.colors}
+                              </span>
+                              <span className="text-[9px] font-medium text-slate-400 leading-tight">
                                 {meta.size} · {meta.parity}
                               </span>
                             </button>
@@ -945,36 +953,44 @@ export function AdminResultManagementPanel({
                       </div>
                     </div>
 
-                    <div className="lg:col-span-4">
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        {at(adminLang, 'live_source')}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        minLength={4}
-                        disabled={targetEntryLocked}
-                        value={liveOfficialSource}
-                        onChange={(e) => setLiveOfficialSource(e.target.value)}
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-900 disabled:opacity-50"
-                      />
-                    </div>
-
-                    <div className="lg:col-span-3">
-                      <div className="text-xs font-semibold text-slate-700 mb-1.5">
-                        {at(adminLang, 'demo_preview_label')}
+                    <div className="lg:col-span-5 flex flex-col justify-between gap-3">
+                      <div className="bg-[#121826] rounded-2xl p-4 border border-purple-500/40 text-white space-y-2.5">
+                        <div className="text-[11px] font-bold uppercase tracking-wide text-purple-200">
+                          {at(adminLang, 'demo_preview_label')} · {MODE_LABELS[mode]}
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`w-11 h-11 rounded-full inline-flex items-center justify-center text-lg font-extrabold font-mono-num shadow-sm ${numberDotClass(
+                              displayLiveNumber
+                            )}`}
+                          >
+                            {displayLiveNumber}
+                          </span>
+                          <div className="space-y-0.5 text-xs">
+                            <div className="font-bold text-white">
+                              {classifyDisplay(displayLiveNumber).colors} · {classifyDisplay(displayLiveNumber).size} ·{' '}
+                              {classifyDisplay(displayLiveNumber).parity}
+                            </div>
+                            <div className="font-mono-num text-[11px] text-purple-300">
+                              Period #{targetLiveRound.periodId}
+                            </div>
+                          </div>
+                        </div>
                       </div>
-                      <div className="h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-2 text-xs">
-                        <span
-                          className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-extrabold font-mono-num ${numberDotClass(
-                            displayLiveNumber
-                          )}`}
-                        >
-                          {displayLiveNumber}
-                        </span>
-                        <span className="font-bold text-slate-800 truncate">
-                          {classifyDisplay(displayLiveNumber).colors} · {classifyDisplay(displayLiveNumber).size} · {classifyDisplay(displayLiveNumber).parity}
-                        </span>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          {at(adminLang, 'live_source')}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={4}
+                          disabled={targetEntryLocked}
+                          value={liveOfficialSource}
+                          onChange={(e) => setLiveOfficialSource(e.target.value)}
+                          className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-900 disabled:opacity-50"
+                        />
                       </div>
                     </div>
                   </div>
@@ -1549,10 +1565,10 @@ export function AdminResultManagementPanel({
         </>
       )}
 
-      {subTab === 'history' && (
+      {(subTab === 'history' || subTab === 'overview') && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
           <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-sm font-bold text-slate-900">Complete Historical Results ({MODE_LABELS[mode]})</h3>
+            <h3 className="text-sm font-bold text-slate-900">Official Results History ({MODE_LABELS[mode]})</h3>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
