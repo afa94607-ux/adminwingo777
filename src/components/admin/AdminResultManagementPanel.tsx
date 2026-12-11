@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  CheckCircle2,
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -86,14 +86,8 @@ export function AdminResultManagementPanel({
   const [historyData, setHistoryData] = useState<any>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
-  // Clean modals for Production Round Verification / Publication & Details
+  // Clean modal for Round Details (read-only)
   const [viewRoundModal, setViewRoundModal] = useState<any>(null);
-  const [verifyModalOpen, setVerifyModalOpen] = useState(false);
-  const [verifyNum, setVerifyNum] = useState<number>(0);
-  const [verifySource, setVerifySource] = useState('official_external_draw');
-  const [verifyEvidence, setVerifyEvidence] = useState('');
-  const [verifyReason, setVerifyReason] = useState('');
-  const [verifying, setVerifying] = useState(false);
 
   const loadGameSection = useCallback(async () => {
     const t0 = performance.now();
@@ -201,48 +195,8 @@ export function AdminResultManagementPanel({
     }
   };
 
-  const handleVerifyProductionRound = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!cur?.id) return;
-    setVerifying(true);
-    try {
-      await apiFetch(`/api/admin/result-management/rounds/${cur.id}/verify`, {
-        method: 'POST',
-        body: JSON.stringify({
-          winningNumber: verifyNum,
-          officialSource: verifySource.trim(),
-          evidence: verifyEvidence.trim(),
-          reason: verifyReason.trim(),
-        }),
-      });
-      onNotify(`Verified official result #${verifyNum} for period #${cur.periodId}.`);
-      setVerifyModalOpen(false);
-      await Promise.all([loadGameSection(), loadHistorySection()]);
-    } catch (err: any) {
-      onNotify(err?.message || 'Unable to verify official result.', true);
-    } finally {
-      setVerifying(false);
-    }
-  };
-
-  const handlePublishProductionRound = async () => {
-    if (!cur?.id) return;
-    setVerifying(true);
-    try {
-      await apiFetch(`/api/admin/result-management/rounds/${cur.id}/publish`, {
-        method: 'POST',
-        body: JSON.stringify({
-          resultSource: cur.resultStatus === 'verified' ? 'official_verified' : 'csprng_auto',
-        }),
-      });
-      onNotify(`Published official result for period #${cur.periodId}.`);
-      await Promise.all([loadGameSection(), loadHistorySection()]);
-    } catch (err: any) {
-      onNotify(err?.message || 'Unable to publish official result.', true);
-    } finally {
-      setVerifying(false);
-    }
-  };
+  const activeDemoItems = demoItems.filter((d: any) => d.status === 'scheduled');
+  const errorRounds = (gameData?.pendingReviewRounds || []).filter((r: any) => Boolean(r.processingError));
 
   const handleOpenViewRound = async (roundId: number) => {
     try {
@@ -362,9 +316,9 @@ export function AdminResultManagementPanel({
           </div>
         </form>
 
-        {demoItems.length > 0 && (
+        {activeDemoItems.length > 0 && (
           <div className="flex flex-wrap gap-2 pt-1 text-xs">
-            {demoItems.slice(0, 5).map((d: any) => (
+            {activeDemoItems.slice(0, 5).map((d: any) => (
               <div
                 key={d.id}
                 className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-purple-500/30"
@@ -378,7 +332,7 @@ export function AdminResultManagementPanel({
                   {d.testNumber}
                 </span>
                 <span className="text-[10px] uppercase text-slate-300">{d.status}</span>
-                {canMutate && d.status === 'scheduled' && (
+                {canMutate && (
                   <button
                     type="button"
                     onClick={() => handleDeleteDemo(d.id)}
@@ -466,31 +420,26 @@ export function AdminResultManagementPanel({
                 {new Date(cur.endsAt).toLocaleTimeString()}
               </div>
             </div>
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 flex flex-col justify-between gap-1.5">
-              <div className="text-slate-500">Production Control</div>
-              {canMutate ? (
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    disabled={timing.bettingOpen || cur.resultStatus === 'verified'}
-                    onClick={() => setVerifyModalOpen(true)}
-                    className="flex-1 py-1 px-2 rounded-lg bg-slate-900 text-white text-[11px] font-bold disabled:opacity-40 cursor-pointer"
-                  >
-                    Verify
-                  </button>
-                  <button
-                    type="button"
-                    disabled={timing.bettingOpen || timing.remainingSeconds > 0 || verifying}
-                    onClick={handlePublishProductionRound}
-                    className="flex-1 py-1 px-2 rounded-lg bg-[#D92D20] text-white text-[11px] font-bold disabled:opacity-40 cursor-pointer"
-                  >
-                    Publish
-                  </button>
-                </div>
-              ) : (
-                <span className="font-semibold text-slate-700 capitalize">{cur.resultStatus || 'Scheduled'}</span>
-              )}
+            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex flex-col justify-between gap-1">
+              <div className="text-emerald-800 flex items-center gap-1 font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5" /> Automatic Lifecycle
+              </div>
+              <div className="font-bold text-emerald-700">
+                Auto-Verify &amp; Publish
+              </div>
+              <div className="text-[10px] text-emerald-700/80 capitalize">
+                Status: {cur.resultStatus || 'Scheduled'}
+              </div>
             </div>
+          </div>
+        )}
+
+        {errorRounds.length > 0 && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              Pending automatic retry for {errorRounds.length} round(s): #{errorRounds[0].periodId} ({errorRounds[0].processingError})
+            </span>
           </div>
         )}
       </section>
@@ -643,80 +592,6 @@ export function AdminResultManagementPanel({
           </div>
         )}
       </section>
-
-      {/* Production Official Result Verification Modal */}
-      {verifyModalOpen && cur && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleVerifyProductionRound}
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-6 space-y-4 text-xs"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-[#D92D20]" />
-                <span>Verify Official Result · #{cur.periodId}</span>
-              </div>
-              <button type="button" onClick={() => setVerifyModalOpen(false)} className="p-1 text-slate-500">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => setVerifyNum(n)}
-                  className={`w-8 h-8 rounded-lg font-bold font-mono-num border cursor-pointer ${
-                    verifyNum === n ? 'bg-[#D92D20] text-white border-[#D92D20]' : 'bg-slate-50 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  {n}
-                </button>
-              ))}
-            </div>
-            <input
-              type="text"
-              required
-              minLength={4}
-              value={verifySource}
-              onChange={(e) => setVerifySource(e.target.value)}
-              placeholder="Official source"
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-slate-50"
-            />
-            <input
-              type="text"
-              required
-              minLength={8}
-              value={verifyEvidence}
-              onChange={(e) => setVerifyEvidence(e.target.value)}
-              placeholder="Verification evidence (min 8 chars)"
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-slate-50"
-            />
-            <input
-              type="text"
-              required
-              minLength={5}
-              value={verifyReason}
-              onChange={(e) => setVerifyReason(e.target.value)}
-              placeholder="Verification reason (min 5 chars)"
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-slate-50"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setVerifyModalOpen(false)} className="px-4 py-2 rounded-lg border border-slate-200">
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={verifying}
-                className="px-4 py-2 rounded-lg bg-[#D92D20] text-white font-bold inline-flex items-center gap-1"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {verifying ? 'Saving...' : 'Verify Result'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
 
       {/* View Round Details Modal */}
       {viewRoundModal && (

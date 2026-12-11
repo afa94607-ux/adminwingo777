@@ -1163,7 +1163,18 @@ export async function settleDueRounds(nowMs: number = Date.now()) {
       .limit(20);
 
     for (const r of due) {
-      await settleRoundById(r.id);
+      try {
+        await settleRoundById(r.id);
+      } catch (roundErr: any) {
+        console.error(`Round settlement/verification error for round #${r.id}:`, roundErr);
+        await db
+          .update(gameRounds)
+          .set({
+            processingError: String(roundErr?.message || 'Automatic verification/settlement retry pending').slice(0, 240),
+          })
+          .where(eq(gameRounds.id, r.id))
+          .catch(() => {});
+      }
     }
   } catch (error) {
     console.error('Round settlement sweep error:', error);
