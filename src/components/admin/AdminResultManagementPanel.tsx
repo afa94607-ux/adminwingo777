@@ -78,12 +78,14 @@ export function AdminResultManagementPanel({
   const [clockAnchor, setClockAnchor] = useState<ServerClockAnchor | null>(null);
   const [perfTickMs, setPerfTickMs] = useState(() => performance.now());
 
-  // Section 1: Set Up New Result Number (1-9) & Official Result Submission (after betting closes)
+  // Section 1: Set Up New Result Number (1-9) & Round Management / Official Result Submission
   const [selectedNumber, setSelectedNumber] = useState<number>(1);
+  const [targetPeriodId, setTargetPeriodId] = useState<string>('');
   const [officialSource, setOfficialSource] = useState<string>('Official Draw Feed');
   const [officialEvidence, setOfficialEvidence] = useState<string>('');
   const [officialReason, setOfficialReason] = useState<string>('Verified official result after betting closed');
   const [savingOfficial, setSavingOfficial] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
 
   // Section 3: Official Results History (independent 4 game tabs, search, pagination, audit history)
   const [historyMode, setHistoryMode] = useState<WinGoMode>('1m');
@@ -160,7 +162,13 @@ export function AdminResultManagementPanel({
 
   const cur = gameData?.currentRound;
   const upcoming = gameData?.upcomingRounds || [];
-  const nextRound = upcoming[0] || null;
+  const selectedUpcoming =
+    upcoming.find((u: any) => u.periodId === targetPeriodId) || null;
+  const isTargetingCurrent = !selectedUpcoming || targetPeriodId === cur?.periodId;
+  const activeTargetPeriodId = isTargetingCurrent
+    ? cur?.periodId || ''
+    : selectedUpcoming?.periodId || '';
+  const nextRound = selectedUpcoming || upcoming[0] || null;
 
   const timing = computeRoundTiming({
     anchor: clockAnchor,
@@ -182,10 +190,38 @@ export function AdminResultManagementPanel({
 
   const canSubmitOfficial =
     canMutate &&
+    isTargetingCurrent &&
     Boolean(cur?.id) &&
     !timing.bettingOpen &&
     cur?.status !== 'settled' &&
     cur?.publicationStatus !== 'published';
+
+  const handleSaveManagementSettings = async () => {
+    if (!canMutate) return;
+    setSavingSettings(true);
+    try {
+      await apiFetch('/api/admin/result-management/schedule-config', {
+        method: 'PUT',
+        body: JSON.stringify({ mode: gameMode, bettingCutoffSeconds: Number(cutoffInput) }),
+      });
+      if (selectedUpcoming && selectedUpcoming.verificationStatus !== 'committed') {
+        await apiFetch('/api/admin/result-management/upcoming/commit', {
+          method: 'POST',
+          body: JSON.stringify({ mode: gameMode, periodId: selectedUpcoming.periodId }),
+        });
+      }
+      onNotify(
+        `Saved management settings for ${MODE_LABELS[gameMode]}${
+          activeTargetPeriodId ? ` (Period #${activeTargetPeriodId})` : ''
+        }.`
+      );
+      await Promise.all([loadGameSection(), loadHistorySection()]);
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to save management settings.', true);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
 
   const handleSaveOfficialResult = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -371,13 +407,13 @@ export function AdminResultManagementPanel({
           })}
         </div>
 
-        {/* Result Preview + Official Result Evidence & Save Official Result (after betting closes) */}
+        {/* Result Preview + Target Period + Official Result Evidence & Separated Actions */}
         <form
           onSubmit={handleSaveOfficialResult}
           className="space-y-3 pt-2 border-t border-purple-500/25"
         >
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
-            <div className="lg:col-span-5 bg-slate-900/90 rounded-xl p-3 border border-purple-500/30 flex items-center gap-3">
+            <div className="lg:col-span-4 bg-slate-900/90 rounded-xl p-3 border border-purple-500/30 flex items-center gap-3">
               <span
                 className={`w-10 h-10 rounded-full flex items-center justify-center text-base font-extrabold font-mono-num shrink-0 ${numberDotClass(
                   selectedNumber
@@ -386,13 +422,35 @@ export function AdminResultManagementPanel({
                 {selectedNumber}
               </span>
               <div className="text-xs min-w-0">
-                <div className="text-purple-200 font-semibold">
-                  Selected Preview · {MODE_LABELS[gameMode]} (#{cur?.periodId || '—'})
+                <div className="text-purple-200 font-semibold truncate">
+                  Preview · {MODE_LABELS[gameMode]} (#{activeTargetPeriodId || '—'})
                 </div>
                 <div className="font-bold text-white truncate">
                   {previewMeta.colors} · {previewMeta.size} · {previewMeta.parity}
                 </div>
               </div>
+            </div>
+
+            <div className="lg:col-span-4">
+              <label className="block text-[11px] font-semibold text-purple-200 mb-1">
+                Target Period ID (Current or Next Round)
+              </label>
+              <select
+                value={activeTargetPeriodId}
+                onChange={(e) => setTargetPeriodId(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs font-mono-num font-bold text-white focus:outline-none focus:border-purple-400"
+              >
+                {cur?.periodId && (
+                  <option value={cur.periodId}>
+                    Current: #{cur.periodId} ({timing.bettingOpen ? 'Betting Open' : 'Betting Closed'})
+                  </option>
+                )}
+                {upcoming.map((u: any) => (
+                  <option key={u.periodId} value={u.periodId}>
+                    Next: #{u.periodId} ({new Date(u.endsAt || u.resultAt).toLocaleTimeString()})
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="lg:col-span-4">
@@ -403,34 +461,14 @@ export function AdminResultManagementPanel({
                 type="text"
                 value={officialSource}
                 onChange={(e) => setOfficialSource(e.target.value)}
-                disabled={!canSubmitOfficial}
                 placeholder="e.g. Official Draw Feed"
-                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400 disabled:opacity-50"
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400"
               />
-            </div>
-
-            <div className="lg:col-span-3 flex items-end">
-              {canMutate && (
-                <button
-                  type="submit"
-                  disabled={savingOfficial || !canSubmitOfficial}
-                  className="w-full h-10 px-4 rounded-xl bg-gradient-to-r from-[#D92D20] to-[#F97316] hover:opacity-95 text-white text-xs font-bold disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5"
-                >
-                  {!canSubmitOfficial && <Lock className="w-3.5 h-3.5" />}
-                  <span>
-                    {savingOfficial
-                      ? 'Submitting...'
-                      : timing.bettingOpen
-                        ? 'Locked (Betting Open)'
-                        : 'Save Official Result'}
-                  </span>
-                </button>
-              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+            <div className="lg:col-span-4">
               <label className="block text-[11px] font-semibold text-purple-200 mb-1">
                 Verification Evidence (min 8 chars)
               </label>
@@ -438,12 +476,11 @@ export function AdminResultManagementPanel({
                 type="text"
                 value={officialEvidence}
                 onChange={(e) => setOfficialEvidence(e.target.value)}
-                disabled={!canSubmitOfficial}
                 placeholder="Official draw hash, certificate ID, or audit reference"
-                className="w-full h-9 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400 disabled:opacity-50"
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400"
               />
             </div>
-            <div>
+            <div className="lg:col-span-4">
               <label className="block text-[11px] font-semibold text-purple-200 mb-1">
                 Verification Reason (min 5 chars)
               </label>
@@ -451,12 +488,47 @@ export function AdminResultManagementPanel({
                 type="text"
                 value={officialReason}
                 onChange={(e) => setOfficialReason(e.target.value)}
-                disabled={!canSubmitOfficial}
                 placeholder="Reason for official result verification"
-                className="w-full h-9 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400 disabled:opacity-50"
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400"
               />
             </div>
+            <div className="lg:col-span-4 flex flex-wrap gap-2">
+              {canMutate && (
+                <button
+                  type="button"
+                  disabled={savingSettings}
+                  onClick={handleSaveManagementSettings}
+                  className="flex-1 h-10 px-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {savingSettings ? 'Saving...' : 'Save Management Settings'}
+                </button>
+              )}
+              {canMutate && (
+                <button
+                  type="submit"
+                  disabled={savingOfficial || !canSubmitOfficial}
+                  title={
+                    !isTargetingCurrent
+                      ? 'Official result submission applies to the Current Round after betting closes.'
+                      : timing.bettingOpen
+                        ? 'Official winning-result submission unlocks after betting closes.'
+                        : 'Submit verified official result'
+                  }
+                  className="flex-1 h-10 px-3 rounded-xl bg-gradient-to-r from-[#D92D20] to-[#F97316] hover:opacity-95 text-white text-xs font-bold disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5"
+                >
+                  {!canSubmitOfficial && <Lock className="w-3.5 h-3.5 shrink-0" />}
+                  <span>
+                    {savingOfficial ? 'Submitting...' : 'Submit Verified Official Result'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
+          {!canSubmitOfficial && (
+            <p className="text-[11px] text-purple-200/75">
+              Management settings, schedule, preview, and round inspection are always active. Official winning-result submission unlocks after betting closes for the Current Round.
+            </p>
+          )}
         </form>
       </section>
 
@@ -486,6 +558,7 @@ export function AdminResultManagementPanel({
                 setGameMode(m.id);
                 setHistoryMode(m.id);
                 setHistoryPage(1);
+                setTargetPeriodId('');
               }}
               className={`px-4 py-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
                 gameMode === m.id
