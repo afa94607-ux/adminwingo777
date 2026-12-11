@@ -26,6 +26,10 @@ import {
 import { ensureWallet, recordAuditLog } from '../ledger.ts';
 import {
   ADMIN_ROLES,
+  ADMIN_SESSION_COOKIE,
+  OWNER_ADMIN_USERNAME,
+  extractCookieToken,
+  isAuthorizedOwnerAdmin,
   requireAuth,
   sanitizeUserProfile,
   type AuthenticatedRequest,
@@ -49,6 +53,69 @@ export const authRouter = Router();
 const authLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 40, label: 'auth' });
 const otpLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, label: 'otp' });
 const recoveryLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 10, label: 'recovery' });
+
+const ADMIN_LOCKOUT_MAX_ATTEMPTS = 5;
+const ADMIN_LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
+const adminFailedAttempts = new Map<string, { count: number; firstAt: number; lockedUntil: number }>();
+
+function getAdminAttemptKey(req: any, identifier: string): string {
+  const ip =
+    (typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0].trim()
+      : req.ip) || 'unknown';
+  return `${ip}:${identifier.toLowerCase()}`;
+}
+
+function recordAdminFailure(key: string): { locked: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  const prev = adminFailedAttempts.get(key);
+  if (!prev || now - prev.firstAt > ADMIN_LOCKOUT_WINDOW_MS) {
+    adminFailedAttempts.set(key, { count: 1, firstAt: now, lockedUntil: 0 });
+    return { locked: false, retryAfterSeconds: 0 };
+  }
+  const nextCount = prev.count + 1;
+  const lockedUntil = nextCount >= ADMIN_LOCKOUT_MAX_ATTEMPTS ? now + ADMIN_LOCKOUT_WINDOW_MS : prev.lockedUntil;
+  adminFailedAttempts.set(key, { count: nextCount, firstAt: prev.firstAt, lockedUntil });
+  return {
+    locked: lockedUntil > now,
+    retryAfterSeconds: lockedUntil > now ? Math.ceil((lockedUntil - now) / 1000) : 0,
+  };
+}
+
+function isHttpsRequest(req: any): boolean {
+  return (
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production'
+  );
+}
+
+function setAdminSessionCookie(res: any, token: string, expiresAtIso: string, req: any) {
+  const maxAgeSec = Math.max(60, Math.floor((new Date(expiresAtIso).getTime() - Date.now()) / 1000));
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+    ...(secure ? ['Secure'] : []),
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAdminSessionCookie(res: any, req: any) {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${ADMIN_SESSION_COOKIE}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+    ...(secure ? ['Secure'] : []),
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
 
 export async function getVerificationProviderStatus() {
   const summary = await getVerificationProviderSummary();
@@ -817,39 +884,81 @@ authRouter.post('/login', authLimiter, async (req, res) => {
   }
 });
 
-// Dedicated Admin Panel Login (Username e.g. "Afa" or Email + Password; enforces admin RBAC)
+// Dedicated Owner-Only Big Admin Panel Login ("Afa" + Password)
 authRouter.post('/admin-login', authLimiter, async (req, res) => {
   const parsed = adminLoginSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Username/email and password are required.' });
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Username and password are required.' });
   }
 
   const identifier = parsed.data.identifier.trim();
+  const attemptKey = getAdminAttemptKey(req, identifier);
+  const existingLock = adminFailedAttempts.get(attemptKey);
+  if (existingLock && existingLock.lockedUntil > Date.now()) {
+    const retrySec = Math.ceil((existingLock.lockedUntil - Date.now()) / 1000);
+    return res.status(429).json({
+      error: `Too many failed administrator login attempts. Try again in ${Math.ceil(retrySec / 60)} minute(s).`,
+    });
+  }
+
   try {
+    // Strictly reject any username other than owner "Afa"
+    if (identifier.toLowerCase() !== OWNER_ADMIN_USERNAME.toLowerCase()) {
+      recordAdminFailure(attemptKey);
+      await recordAuditLog({
+        actorEmail: identifier,
+        action: 'admin.login_blocked_unauthorized',
+        entityType: 'user',
+        entityId: identifier,
+        details: { reason: 'Non-owner administrator login attempt blocked' },
+        ipAddress: req.ip,
+      });
+      return res.status(403).json({
+        error: 'Access denied. Only the authorized platform owner "Afa" may sign in to the Big Admin Panel.',
+      });
+    }
+
     const [adminUser] = await db
       .select()
       .from(users)
-      .where(
-        or(
-          sql`LOWER(${users.username}) = LOWER(${identifier})`,
-          eq(users.email, identifier.toLowerCase())
-        )
-      )
+      .where(eq(users.username, OWNER_ADMIN_USERNAME))
       .limit(1);
 
-    if (!adminUser || !verifyPassword(parsed.data.password, adminUser.passwordHash)) {
+    if (!adminUser || !isAuthorizedOwnerAdmin(adminUser)) {
+      return res.status(403).json({ error: 'Authorized owner account is not active.' });
+    }
+
+    if (!verifyPassword(parsed.data.password, adminUser.passwordHash)) {
+      const failState = recordAdminFailure(attemptKey);
+      await recordAuditLog({
+        actorUserId: adminUser.id,
+        actorEmail: adminUser.username,
+        action: failState.locked ? 'admin.login_locked_out' : 'admin.login_failed',
+        entityType: 'user',
+        entityId: String(adminUser.id),
+        details: { locked: failState.locked },
+        ipAddress: req.ip,
+      });
+      if (failState.locked) {
+        return res.status(429).json({
+          error: 'Too many failed administrator login attempts. Account login temporarily locked for 15 minutes.',
+        });
+      }
       return res.status(401).json({ error: 'Invalid administrator credentials.' });
     }
-    if (!ADMIN_ROLES.has(adminUser.role)) {
-      return res.status(403).json({ error: 'This account does not have administrator privileges.' });
-    }
-    if (adminUser.status === 'suspended') {
-      return res.status(403).json({ error: 'This administrator account is suspended.' });
+
+    adminFailedAttempts.delete(attemptKey);
+
+    // Session fixation protection: revoke any prior cookie token presented in this request
+    const oldCookieToken = extractCookieToken(req.headers.cookie, ADMIN_SESSION_COOKIE);
+    if (oldCookieToken && /^[0-9a-f]{64}$/i.test(oldCookieToken)) {
+      await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(oldCookieToken)));
     }
 
     await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, adminUser.id));
     const wallet = await ensureWallet(adminUser.id);
     const session = await createSessionForUser(adminUser.id, req, parsed.data.rememberMe);
+    setAdminSessionCookie(res, session.token, session.expiresAt, req);
 
     await recordAuditLog({
       actorUserId: adminUser.id,
@@ -1040,12 +1149,15 @@ authRouter.post('/change-password', requireAuth, authLimiter, async (req: Authen
 authRouter.post('/logout', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const authHeader = req.headers.authorization;
-    if (authHeader?.startsWith('Bearer ')) {
-      const token = authHeader.slice('Bearer '.length).trim();
-      if (/^[0-9a-f]{64}$/i.test(token)) {
-        await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token)));
+    const bearerToken =
+      authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : null;
+    const cookieToken = extractCookieToken(req.headers.cookie, ADMIN_SESSION_COOKIE);
+    for (const tok of [bearerToken, cookieToken]) {
+      if (tok && /^[0-9a-f]{64}$/i.test(tok)) {
+        await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(tok)));
       }
     }
+    clearAdminSessionCookie(res, req);
     return res.json({ message: 'Signed out successfully.' });
   } catch (error) {
     console.error('Logout error:', error);
@@ -1190,9 +1302,9 @@ authRouter.post('/admin-bootstrap', authLimiter, async (req, res) => {
     const existingSuperAdmins = await db
       .select({ id: users.id, passwordHash: users.passwordHash })
       .from(users)
-      .where(eq(users.role, 'super_admin'));
+      .where(or(eq(users.role, 'super_admin'), eq(users.username, OWNER_ADMIN_USERNAME)));
 
-    if (existingSuperAdmins.some((a) => Boolean(a.passwordHash))) {
+    if (existingSuperAdmins.length > 0) {
       return res.status(403).json({
         error: 'Super Administrator "Afa" is already configured. Public administrator registration is disabled.',
       });

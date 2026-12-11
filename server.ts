@@ -52,9 +52,19 @@ async function startServer() {
         allowedOrigins.has(origin.replace(/\/$/, '')))
     ) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    } else if (
+      origin &&
+      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+      (req.path.startsWith('/api/admin') ||
+        req.path.startsWith('/api/crm') ||
+        req.path.startsWith('/api/auth/change-password') ||
+        req.path.startsWith('/api/auth/logout'))
+    ) {
+      return res.status(403).json({ error: 'Cross-site request blocked by CSRF origin policy.' });
     }
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);

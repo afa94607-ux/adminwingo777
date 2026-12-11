@@ -616,70 +616,18 @@ adminRouter.get('/admins', requireAdmin(['super_admin', 'admin']), async (_req, 
 });
 
 adminRouter.post('/admins', requireAdmin(['super_admin']), async (req: AuthenticatedRequest, res) => {
-  const schema = z.object({
-    username: z.string().trim().min(3).max(32).regex(/^[A-Za-z0-9_.-]+$/),
-    email: z.string().trim().email().optional().or(z.literal('')),
-    displayName: z.string().trim().min(2).max(50),
-    password: z.string().min(10, 'Administrator password must be at least 10 characters.').max(128),
-    role: z.enum(['admin', 'finance', 'support']),
+  await recordAuditLog({
+    actorUserId: req.authUser!.id,
+    actorEmail: req.authUser!.username || req.authUser!.email,
+    action: 'admin.staff_creation_blocked',
+    entityType: 'user',
+    entityId: String(req.body?.username || 'unknown'),
+    details: { reason: 'Owner-only Big Admin policy forbids creating additional administrator accounts' },
+    ipAddress: req.ip,
   });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid administrator payload.' });
-  }
-  if (!/[A-Za-z]/.test(parsed.data.password) || !/[0-9]/.test(parsed.data.password)) {
-    return res.status(400).json({ error: 'Password must include both letters and numbers.' });
-  }
-
-  try {
-    const normalizedEmail = parsed.data.email?.trim() ? parsed.data.email.trim().toLowerCase() : null;
-    const dupConds = [sql`LOWER(${users.username}) = LOWER(${parsed.data.username})`];
-    if (normalizedEmail) dupConds.push(eq(users.email, normalizedEmail));
-
-    const existing = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(dupConds.length > 1 ? or(...dupConds) : dupConds[0])
-      .limit(1);
-
-    if (existing.length > 0) {
-      return res.status(409).json({ error: 'An account with this username or email already exists.' });
-    }
-
-    const [created] = await db
-      .insert(users)
-      .values({
-        uid: `admin_${crypto.randomUUID()}`,
-        username: parsed.data.username,
-        email: normalizedEmail,
-        displayName: parsed.data.displayName,
-        passwordHash: hashPassword(parsed.data.password),
-        role: parsed.data.role,
-        status: 'active',
-        isVerified: true,
-        ageConfirmed: true,
-        jurisdictionCode: 'GLOBAL',
-        inviteCode: generateInviteCode(),
-      })
-      .returning();
-
-    await ensureWallet(created.id);
-
-    await recordAuditLog({
-      actorUserId: req.authUser!.id,
-      actorEmail: req.authUser!.username || req.authUser!.email,
-      action: 'admin.staff_created',
-      entityType: 'user',
-      entityId: String(created.id),
-      details: { username: created.username, role: created.role },
-      ipAddress: req.ip,
-    });
-
-    return res.status(201).json({ admin: sanitizeUserProfile(created) });
-  } catch (error) {
-    console.error('Create admin error:', error);
-    return res.status(500).json({ error: 'Unable to create administrator account.' });
-  }
+  return res.status(403).json({
+    error: 'Administrator account creation is disabled. Only the platform owner "Afa" is permitted.',
+  });
 });
 
 adminRouter.patch('/admins/:id', requireAdmin(['super_admin']), async (req: AuthenticatedRequest, res) => {
@@ -697,26 +645,26 @@ adminRouter.patch('/admins/:id', requireAdmin(['super_admin']), async (req: Auth
     const [target] = await db.select().from(users).where(eq(users.id, id)).limit(1);
     if (!target) return res.status(404).json({ error: 'Administrator not found.' });
 
-    // Protect primary Super Admin Afa and current actor from self-lockout
-    if (target.id === req.authUser!.id && (parsed.data.status === 'suspended' || (parsed.data.role && parsed.data.role !== 'super_admin'))) {
-      return res.status(400).json({ error: 'You cannot demote or suspend your own active Super Administrator account.' });
+    // Protect primary Super Admin Afa and forbid granting admin/super_admin roles to any other account
+    if (target.username?.toLowerCase() === 'afa') {
+      return res.status(403).json({ error: 'Primary Super Administrator "Afa" cannot be modified or suspended.' });
     }
-    if (target.username?.toLowerCase() === 'afa' && parsed.data.status === 'suspended') {
-      return res.status(400).json({ error: 'Primary Super Administrator "Afa" cannot be suspended.' });
+    if (parsed.data.role || parsed.data.status === 'active') {
+      return res.status(403).json({
+        error: 'Only platform owner "Afa" may hold administrator privileges.',
+      });
     }
 
     const [updated] = await db
       .update(users)
       .set({
-        ...(parsed.data.role ? { role: parsed.data.role } : {}),
         ...(parsed.data.status ? { status: parsed.data.status } : {}),
+        role: 'player',
       })
       .where(eq(users.id, id))
       .returning();
 
-    if (parsed.data.status === 'suspended') {
-      await db.delete(sessions).where(eq(sessions.userId, id));
-    }
+    await db.delete(sessions).where(eq(sessions.userId, id));
 
     await recordAuditLog({
       actorUserId: req.authUser!.id,

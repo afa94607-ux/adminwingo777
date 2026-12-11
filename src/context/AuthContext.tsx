@@ -2,7 +2,6 @@ import React, { createContext, useContext, useEffect, useState, useCallback, use
 import {
   apiFetch,
   setSessionToken,
-  getActiveSessionToken,
   type UserProfile,
   type WalletData,
 } from '../lib/api';
@@ -90,11 +89,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshAccount = useCallback(async () => {
-    if (!getActiveSessionToken()) {
-      setUser(null);
-      setWallet(null);
-      return;
-    }
     try {
       const data = await apiFetch<{ user: UserProfile; wallet: WalletData }>('/api/auth/me');
       setUser(data.user);

@@ -103,6 +103,7 @@ export async function apiFetch<T = any>(
 
   const response = await fetch(targetUrl, {
     ...options,
+    credentials: 'include',
     headers,
   });
 

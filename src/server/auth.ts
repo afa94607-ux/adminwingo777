@@ -14,6 +14,30 @@ export interface AuthenticatedRequest extends Request {
 }
 
 export const ADMIN_ROLES = new Set(['super_admin', 'admin', 'finance', 'support', 'compliance', 'read_only']);
+export const OWNER_ADMIN_USERNAME = 'Afa';
+export const ADMIN_SESSION_COOKIE = 'wingo_admin_session';
+
+export function isAuthorizedOwnerAdmin(user: UserRecord | null | undefined): boolean {
+  return Boolean(
+    user &&
+      user.username === OWNER_ADMIN_USERNAME &&
+      user.role === 'super_admin' &&
+      user.status === 'active'
+  );
+}
+
+export function extractCookieToken(cookieHeader: string | undefined, cookieName: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === cookieName) {
+      return decodeURIComponent(part.slice(idx + 1).trim()) || null;
+    }
+  }
+  return null;
+}
 
 export async function getOrCreateFirebaseUser(decoded: {
   uid: string;
@@ -100,13 +124,13 @@ export async function getOrCreateFirebaseUser(decoded: {
 }
 
 export async function resolveAuthFromHeader(
-  authHeader: string | undefined
+  authHeader: string | undefined,
+  cookieHeader?: string | undefined
 ): Promise<{ user: UserRecord; method: 'firebase' | 'session' } | null> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return null;
-  }
-
-  const token = authHeader.slice('Bearer '.length).trim();
+  const bearerToken =
+    authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : null;
+  const cookieToken = !bearerToken ? extractCookieToken(cookieHeader, ADMIN_SESSION_COOKIE) : null;
+  const token = bearerToken || cookieToken;
   if (!token) return null;
 
   // 1. Check WinGo session token first (64-char hex)
@@ -126,7 +150,8 @@ export async function resolveAuthFromHeader(
     return null;
   }
 
-  // 2. Verify Firebase ID Token
+  // 2. Verify Firebase ID Token (only when passed in Authorization header)
+  if (!bearerToken) return null;
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     const user = await getOrCreateFirebaseUser({
@@ -146,7 +171,7 @@ export async function requireAuth(
   next: NextFunction
 ) {
   try {
-    const resolved = await resolveAuthFromHeader(req.headers.authorization);
+    const resolved = await resolveAuthFromHeader(req.headers.authorization, req.headers.cookie);
     if (!resolved) {
       return res.status(401).json({ error: 'Authentication required. Please sign in.' });
     }
@@ -190,8 +215,10 @@ export function requireAdmin(allowedRoles: string[] = ['super_admin', 'admin', '
     if (!req.authUser) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
-    if (!allowedRoles.includes(req.authUser.role)) {
-      return res.status(403).json({ error: 'Administrator privileges required for this action.' });
+    if (!isAuthorizedOwnerAdmin(req.authUser) || !allowedRoles.includes(req.authUser.role)) {
+      return res.status(403).json({
+        error: 'Access denied. Big Admin operations are restricted exclusively to owner "Afa".',
+      });
     }
     return next();
   };
