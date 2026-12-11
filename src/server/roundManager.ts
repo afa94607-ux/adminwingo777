@@ -468,7 +468,9 @@ export async function settleRoundById(roundId: number) {
       return round;
     }
 
-    const isPreVerified = round.publicationStatus === 'verified' && round.winningNumber !== null;
+    const isPreVerified =
+      (round.publicationStatus === 'verified' || round.publicationStatus === 'pending_publication') &&
+      round.winningNumber !== null;
     let winningNumber: number;
     let revealSeed: string | null = pendingSeedStore.get(round.periodId) ?? null;
     let updatedHash = round.serverSeedHash;
@@ -865,7 +867,14 @@ export async function publishVerifiedRoundResult(params: {
     let updatedHash = round.serverSeedHash;
     let finalResultSource: string = params.resultSource;
 
-    if (round.publicationStatus === 'verified' && round.winningNumber !== null) {
+    if (round.publicationStatus === 'pending_publication' && round.winningNumber !== null && now.getTime() < round.endsAt.getTime()) {
+      throw Object.assign(
+        new Error('This round already has a verified result in PENDING_PUBLICATION state and will publish automatically when the countdown completes.'),
+        { statusCode: 409 }
+      );
+    }
+
+    if ((round.publicationStatus === 'verified' || round.publicationStatus === 'pending_publication') && round.winningNumber !== null) {
       if (now.getTime() < round.endsAt.getTime()) {
         throw Object.assign(
           new Error('Verified result is locked and scheduled for publication at the round result time.'),
@@ -914,6 +923,45 @@ export async function publishVerifiedRoundResult(params: {
     }
 
     const classified = classifyNumber(winningNumber, ruleset.config);
+
+    // Delayed publication: while countdown > 0 (now < endsAt), store as PENDING_PUBLICATION without exposing to players or settling bets early
+    if (now.getTime() < round.endsAt.getTime()) {
+      const [pendingRound] = await tx
+        .update(gameRounds)
+        .set({
+          status: 'closed',
+          winningNumber,
+          winningColors: classified.colors,
+          winningSize: classified.size,
+          serverSeedHash: updatedHash,
+          serverSeedReveal: null,
+          resultSource: finalResultSource,
+          publicationStatus: 'pending_publication',
+          verifiedByUserId: round.verifiedByUserId ?? params.adminUserId,
+          verifiedAt: round.verifiedAt ?? now,
+          publishedAt: null,
+          processingError: null,
+        })
+        .where(eq(gameRounds.id, round.id))
+        .returning();
+
+      await tx.insert(resultAuditLogs).values({
+        roundId: round.id,
+        periodId: round.periodId,
+        mode: round.mode,
+        action: 'result.pending_publication',
+        previousNumber: round.winningNumber ?? null,
+        newNumber: winningNumber,
+        resultSource: finalResultSource,
+        reason: params.reason?.trim() || 'Verified official result queued as PENDING_PUBLICATION until countdown completes',
+        evidence: params.evidence?.trim() || null,
+        adminUserId: params.adminUserId,
+        adminEmail: params.adminEmail,
+        ipAddress: params.ipAddress,
+      });
+
+      return pendingRound;
+    }
 
     let totalWagered = 0;
     let totalPayout = 0;
@@ -1241,7 +1289,10 @@ export async function getLiveModeState(mode: WinGoMode) {
       startingPeriodId: sequence.startingPeriodId,
       status: roundStatus,
       roundStatus,
-      resultStatus: activeRound.publicationStatus || 'scheduled',
+      resultStatus:
+        activeRound.publicationStatus === 'pending_publication' || activeRound.publicationStatus === 'verified'
+          ? 'settling'
+          : activeRound.publicationStatus || 'scheduled',
       startsAt: activeRound.startsAt.toISOString(),
       startAt: activeRound.startsAt.toISOString(),
       closesAt: activeRound.closesAt.toISOString(),

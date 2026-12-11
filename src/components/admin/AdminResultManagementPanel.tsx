@@ -223,6 +223,13 @@ export function AdminResultManagementPanel({
       onNotify(`Period #${cur.periodId} is already published.`, true);
       return;
     }
+    if (cur.publicationStatus === 'pending_publication') {
+      onNotify(
+        `Period #${cur.periodId} is already PENDING_PUBLICATION (#${cur.winningNumber}) and will publish automatically when the countdown finishes.`,
+        true
+      );
+      return;
+    }
 
     setSavingResult(true);
     try {
@@ -253,10 +260,13 @@ export function AdminResultManagementPanel({
       if (typeof publishedNum !== 'number' || !Number.isInteger(publishedNum)) {
         throw new Error('Backend did not return a valid published winning number.');
       }
+      const isPendingPub = res?.round?.publicationStatus === 'pending_publication';
       onNotify(
-        useOfficialSelected
-          ? `Published official result #${publishedNum} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
-          : `Round has ${totalAcceptedBets} accepted bet(s) — published independently verified CSPRNG result #${publishedNum} for #${cur.periodId}.`
+        isPendingPub
+          ? `Saved official result #${publishedNum} for ${MODE_LABELS[gameMode]} period #${cur.periodId} as PENDING_PUBLICATION. It will publish automatically when the countdown finishes.`
+          : useOfficialSelected
+            ? `Published official result #${publishedNum} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
+            : `Round has ${totalAcceptedBets} accepted bet(s) — published independently verified CSPRNG result #${publishedNum} for #${cur.periodId}.`
       );
       await Promise.all([loadGameSection(), loadHistorySection()]);
     } catch (err: any) {
@@ -555,6 +565,9 @@ export function AdminResultManagementPanel({
               <div className="text-[11px] text-slate-500">Betting Status</div>
               <div className={`font-bold mt-0.5 ${timing.bettingOpen ? 'text-emerald-700' : 'text-amber-700'}`}>
                 {timing.bettingOpen ? 'Betting Open' : 'Betting Closed'} ({timing.cutoffRemainingSeconds}s)
+                {cur.publicationStatus === 'pending_publication' && (
+                  <span className="ml-1.5 text-[10px] font-extrabold text-purple-700 uppercase">· Pending Pub</span>
+                )}
               </div>
             </div>
             <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200/70">
