@@ -112,6 +112,9 @@ export function AdminResultManagementPanel({
 
   // Live Official Result Entry & Verification form state
   const [selectedLivePeriodId, setSelectedLivePeriodId] = useState<string>('');
+  const [periodLookupQuery, setPeriodLookupQuery] = useState<string>('');
+  const [periodLookupMatches, setPeriodLookupMatches] = useState<any[]>([]);
+  const [periodLookupBusy, setPeriodLookupBusy] = useState<boolean>(false);
   const [liveEntryNumber, setLiveEntryNumber] = useState<number>(0);
   const [liveOfficialSource, setLiveOfficialSource] = useState<string>('official_external_draw');
   const [liveEvidence, setLiveEvidence] = useState<string>('');
@@ -448,14 +451,54 @@ export function AdminResultManagementPanel({
       return () => clearTimeout(timer);
     }
   }, [cur, liveRemainingSec, loadOverview]);
+  const handlePeriodLookup = async () => {
+    const q = periodLookupQuery.trim();
+    if (!q) {
+      setPeriodLookupMatches([]);
+      return;
+    }
+    setPeriodLookupBusy(true);
+    try {
+      const res = await apiFetch<{ matches: any[] }>(
+        `/api/admin/result-management/rounds/lookup?mode=${mode}&periodId=${encodeURIComponent(q)}`,
+        { cache: 'no-store' }
+      );
+      const list = res.matches || [];
+      setPeriodLookupMatches(list);
+      if (list.length > 0) {
+        setSelectedLivePeriodId(list[0].periodId);
+      } else {
+        onNotify(`No round found matching Period ID "${q}" in ${MODE_LABELS[mode]}.`, true);
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to search Period ID.', true);
+    } finally {
+      setPeriodLookupBusy(false);
+    }
+  };
+
   const upcomingList = data?.upcomingRounds || [];
   const pendingReview = data?.pendingReviewRounds || [];
-  const liveCandidateRounds = [
-    ...(cur ? [cur] : []),
-    ...pendingReview.filter((r: any) => !cur || r.periodId !== cur.periodId),
-  ];
+  const historyItems = data?.history?.items || [];
+  const liveCandidateRounds = React.useMemo(() => {
+    const map = new Map<string, any>();
+    for (const r of [
+      ...(cur ? [cur] : []),
+      ...pendingReview,
+      ...upcomingList,
+      ...historyItems.slice(0, 10),
+      ...periodLookupMatches,
+    ]) {
+      if (r?.periodId && !map.has(r.periodId)) {
+        map.set(r.periodId, r);
+      }
+    }
+    return Array.from(map.values());
+  }, [cur, pendingReview, upcomingList, historyItems, periodLookupMatches]);
   const targetLiveRound =
     liveCandidateRounds.find((r: any) => r.periodId === selectedLivePeriodId) || cur || null;
+  const targetIsUpcoming = Boolean(targetLiveRound?.isUpcoming || targetLiveRound?.roundStatus === 'scheduled' || targetLiveRound?.status === 'scheduled');
+  const targetIsSettled = targetLiveRound?.status === 'settled' || targetLiveRound?.publicationStatus === 'published';
   const targetTiming = computeRoundTiming({
     anchor: clockAnchor,
     bettingClosesAtIso: targetLiveRound?.bettingClosesAt || targetLiveRound?.closesAt,
@@ -464,20 +507,20 @@ export function AdminResultManagementPanel({
     modePaused: data?.modePaused,
     perfNowMs: perfTickMs,
   });
-  const targetBettingOpen = targetLiveRound ? targetTiming.bettingOpen : false;
+  const targetBettingOpen = targetLiveRound && !targetIsSettled && !targetIsUpcoming ? targetTiming.bettingOpen : false;
   const targetCutoffSec = targetLiveRound ? targetTiming.cutoffRemainingSeconds : 0;
   const targetRemainingSec = targetLiveRound ? targetTiming.remainingSeconds : 0;
   const targetIsVerified =
     targetLiveRound?.resultStatus === 'verified' || targetLiveRound?.publicationStatus === 'verified';
+  const targetEntryLocked = targetBettingOpen || targetIsVerified || targetIsSettled || targetIsUpcoming;
   const liveFieldsValid =
     liveOfficialSource.trim().length >= 4 &&
     liveEvidence.trim().length >= 8 &&
     liveReason.trim().length >= 5;
   const displayLiveNumber =
-    targetIsVerified && typeof targetLiveRound?.winningNumber === 'number'
+    (targetIsVerified || targetIsSettled) && typeof targetLiveRound?.winningNumber === 'number'
       ? targetLiveRound.winningNumber
       : liveEntryNumber;
-  const historyItems = data?.history?.items || [];
   const pagination = data?.history?.pagination;
   const auditLogs = data?.auditLogs || [];
 
@@ -782,10 +825,31 @@ export function AdminResultManagementPanel({
                   <p className="text-xs text-slate-500 mt-1">{at(adminLang, 'live_entry_subtitle')}</p>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <label className="text-xs font-semibold text-slate-700">
-                    {at(adminLang, 'live_official_round')}:
-                  </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={periodLookupQuery}
+                      onChange={(e) => setPeriodLookupQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handlePeriodLookup();
+                        }
+                      }}
+                      placeholder="Search Period ID (e.g. 20261209023045)"
+                      className="h-9 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono-num w-52 focus:outline-none focus:border-[#D92D20]"
+                    />
+                    <button
+                      type="button"
+                      disabled={periodLookupBusy}
+                      onClick={handlePeriodLookup}
+                      className="h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      <span>{periodLookupBusy ? '...' : 'Find'}</span>
+                    </button>
+                  </div>
                   <select
                     value={targetLiveRound.periodId}
                     onChange={(e) => setSelectedLivePeriodId(e.target.value)}
@@ -793,14 +857,14 @@ export function AdminResultManagementPanel({
                   >
                     {liveCandidateRounds.map((r: any) => (
                       <option key={r.periodId} value={r.periodId}>
-                        #{r.periodId} ({r.periodId === cur?.periodId ? 'Current' : 'Closed/Pending'})
+                        #{r.periodId} ({r.periodId === cur?.periodId ? 'Current' : r.status === 'settled' ? 'Published' : r.isUpcoming || r.status === 'scheduled' ? 'Upcoming' : 'Closed/Pending'})
                       </option>
                     ))}
                   </select>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
                   <div className="text-slate-500">{at(adminLang, 'nrm_game_type')}</div>
                   <div className="font-bold text-slate-900 mt-1">{MODE_LABELS[mode]}</div>
@@ -809,6 +873,22 @@ export function AdminResultManagementPanel({
                   <div className="text-rose-700">{at(adminLang, 'live_official_round')}</div>
                   <div className="font-mono-num font-extrabold text-slate-900 mt-1">
                     #{targetLiveRound.periodId}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500">Betting Status</div>
+                  <div className="font-bold text-slate-800 mt-1">
+                    {targetIsSettled ? 'Settled' : targetIsUpcoming ? 'Scheduled' : targetBettingOpen ? 'Betting Open' : 'Betting Closed'}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-slate-500">Verification / Pub</div>
+                  <div className="font-bold text-slate-800 mt-1 capitalize">
+                    {targetIsSettled
+                      ? `Published (#${targetLiveRound.winningNumber ?? '-'})`
+                      : targetIsVerified
+                        ? 'Verified'
+                        : targetLiveRound.publicationStatus || targetLiveRound.resultStatus || 'Scheduled'}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
@@ -840,7 +920,7 @@ export function AdminResultManagementPanel({
                             <button
                               key={n}
                               type="button"
-                              disabled={targetBettingOpen || targetIsVerified}
+                              disabled={targetEntryLocked}
                               onClick={() => setLiveEntryNumber(n)}
                               title={`${n} · ${meta.colors} · ${meta.size} · ${meta.parity}`}
                               className={`p-1.5 rounded-xl border transition cursor-pointer disabled:opacity-40 flex flex-col items-center gap-0.5 ${
@@ -873,7 +953,7 @@ export function AdminResultManagementPanel({
                         type="text"
                         required
                         minLength={4}
-                        disabled={targetBettingOpen || targetIsVerified}
+                        disabled={targetEntryLocked}
                         value={liveOfficialSource}
                         onChange={(e) => setLiveOfficialSource(e.target.value)}
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-900 disabled:opacity-50"
@@ -908,7 +988,7 @@ export function AdminResultManagementPanel({
                         type="text"
                         required
                         minLength={8}
-                        disabled={targetBettingOpen || targetIsVerified}
+                        disabled={targetEntryLocked}
                         value={liveEvidence}
                         onChange={(e) => setLiveEvidence(e.target.value)}
                         placeholder="e.g. Official Draw Sheet #2026-8841"
@@ -923,7 +1003,7 @@ export function AdminResultManagementPanel({
                         type="text"
                         required
                         minLength={5}
-                        disabled={targetBettingOpen || targetIsVerified}
+                        disabled={targetEntryLocked}
                         value={liveReason}
                         onChange={(e) => setLiveReason(e.target.value)}
                         placeholder="e.g. Independently verified post-close official draw"
@@ -944,21 +1024,25 @@ export function AdminResultManagementPanel({
                         : 'bg-amber-50 border-amber-200 text-amber-800'
                     }`}
                   >
-                    {targetBettingOpen
-                      ? `${at(adminLang, 'live_hint_open')} ${targetCutoffSec}s`
-                      : targetIsVerified
-                      ? targetRemainingSec > 0
-                        ? `${at(adminLang, 'live_hint_wait_publish')} ${targetRemainingSec}s`
-                        : at(adminLang, 'live_hint_ready_publish')
-                      : liveFieldsValid
-                      ? at(adminLang, 'live_hint_ready_submit')
-                      : at(adminLang, 'live_hint_fill')}
+                    {targetIsSettled
+                      ? `Round #${targetLiveRound.periodId} is already settled and published (Winning Number: ${targetLiveRound.winningNumber}). Duplicate publication is blocked.`
+                      : targetIsUpcoming
+                        ? `Round #${targetLiveRound.periodId} is scheduled for the future. Live official result entry unlocks only after betting closes.`
+                        : targetBettingOpen
+                          ? `${at(adminLang, 'live_hint_open')} ${targetCutoffSec}s`
+                          : targetIsVerified
+                            ? targetRemainingSec > 0
+                              ? `${at(adminLang, 'live_hint_wait_publish')} ${targetRemainingSec}s`
+                              : at(adminLang, 'live_hint_ready_publish')
+                            : liveFieldsValid
+                              ? at(adminLang, 'live_hint_ready_submit')
+                              : at(adminLang, 'live_hint_fill')}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="submit"
-                      disabled={targetBettingOpen || targetIsVerified || !liveFieldsValid || submittingVerify}
+                      disabled={targetEntryLocked || !liveFieldsValid || submittingVerify}
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
                     >
                       <ShieldCheck className="w-4 h-4" />
@@ -967,7 +1051,7 @@ export function AdminResultManagementPanel({
 
                     <button
                       type="button"
-                      disabled={targetBettingOpen || targetRemainingSec > 0 || publishing}
+                      disabled={targetBettingOpen || targetIsSettled || targetIsUpcoming || !targetIsVerified || targetRemainingSec > 0 || publishing}
                       onClick={handlePublishLiveDirect}
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#D92D20] hover:bg-[#b82217] text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
                     >

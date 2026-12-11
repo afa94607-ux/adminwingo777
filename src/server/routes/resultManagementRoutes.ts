@@ -134,6 +134,56 @@ resultManagementRouter.get('/overview', async (req, res) => {
   }
 });
 
+resultManagementRouter.get('/rounds/lookup', async (req, res) => {
+  const rawPeriodId = String(req.query.periodId || '').trim().slice(0, 32);
+  const modeParam = String(req.query.mode || '1m') as WinGoMode;
+  const safeMode: WinGoMode = WINGO_MODES[modeParam] ? modeParam : '1m';
+  if (!rawPeriodId) {
+    return res.json({ matches: [] });
+  }
+  try {
+    const escaped = rawPeriodId.replace(/[\\%_]/g, (m) => `\\${m}`);
+    const likePattern = `%${escaped}%`;
+    const [dbRows, upcoming] = await Promise.all([
+      db
+        .select()
+        .from(gameRounds)
+        .where(and(eq(gameRounds.mode, safeMode), sql`${gameRounds.periodId} ILIKE ${likePattern} ESCAPE '\\'`))
+        .orderBy(desc(gameRounds.endsAt))
+        .limit(15),
+      getUpcomingRoundsPreview(safeMode, 10),
+    ]);
+
+    const seen = new Set(dbRows.map((r) => r.periodId));
+    const upcomingMatches = upcoming
+      .filter((u) => u.periodId.includes(rawPeriodId) && !seen.has(u.periodId))
+      .map((u) => ({
+        id: u.id,
+        periodId: u.periodId,
+        mode: u.mode,
+        status: u.status,
+        publicationStatus: u.publicationStatus,
+        startsAt: u.startsAt,
+        closesAt: u.closesAt,
+        endsAt: u.endsAt,
+        winningNumber: null,
+        resultSource: null,
+        serverSeedHash: u.serverSeedHash,
+        isUpcoming: true,
+      }));
+
+    return res.json({
+      matches: [
+        ...dbRows.map((r) => ({ ...r, isUpcoming: false })),
+        ...upcomingMatches,
+      ],
+    });
+  } catch (error) {
+    console.error('Round lookup error:', error);
+    return res.status(500).json({ error: 'Unable to look up Period ID.' });
+  }
+});
+
 resultManagementRouter.get('/rounds/:id', async (req, res) => {
   const roundId = parseInt(req.params.id, 10);
   if (!Number.isInteger(roundId)) {
