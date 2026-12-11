@@ -22,6 +22,7 @@ import {
   incrementPeriodId,
   isValidPeriodId,
   roundMoney,
+  verifySeedCommitment,
   type BetCategory,
   type RulesetConfig,
   type WinGoMode,
@@ -483,6 +484,9 @@ export async function settleRoundById(roundId: number) {
       } else {
         pendingSeedStore.delete(round.periodId);
       }
+      if (!verifySeedCommitment(revealSeed, updatedHash)) {
+        throw new Error(`Cryptographic seed commitment mismatch for round #${round.periodId}`);
+      }
       winningNumber = deriveWinningNumber(revealSeed, round.periodId);
     }
     const classified = classifyNumber(winningNumber, ruleset.config);
@@ -568,6 +572,7 @@ export async function settleRoundById(roundId: number) {
         serverSeedHash: updatedHash,
         serverSeedReveal: revealSeed,
         settledAt: settledNow,
+        verifiedAt: round.verifiedAt ?? settledNow,
         totalWagered: formatMoney(totalWagered),
         totalPayout: formatMoney(totalPayout),
         resultSource: isPreVerified ? round.resultSource : 'csprng_auto',
@@ -578,19 +583,19 @@ export async function settleRoundById(roundId: number) {
       .where(eq(gameRounds.id, round.id))
       .returning();
 
-    if (isPreVerified) {
-      await tx.insert(resultAuditLogs).values({
-        roundId: round.id,
-        periodId: round.periodId,
-        mode: round.mode,
-        action: 'result.published',
-        newNumber: winningNumber,
-        resultSource: round.resultSource,
-        reason: 'Scheduled publication of verified official result',
-        evidence: 'Auto-published at scheduled resultAt',
-        adminUserId: round.verifiedByUserId ?? null,
-      });
-    }
+    await tx.insert(resultAuditLogs).values({
+      roundId: round.id,
+      periodId: round.periodId,
+      mode: round.mode,
+      action: 'result.published',
+      newNumber: winningNumber,
+      resultSource: isPreVerified ? round.resultSource : 'csprng_auto',
+      reason: isPreVerified
+        ? 'Scheduled publication of verified official result'
+        : 'Automatic CSPRNG seed verification, settlement, and publication',
+      evidence: isPreVerified ? 'Auto-published at scheduled resultAt' : `SHA256:${updatedHash}`,
+      adminUserId: round.verifiedByUserId ?? null,
+    });
 
     return settledRound;
   });
@@ -896,6 +901,9 @@ export async function publishVerifiedRoundResult(params: {
         updatedHash = fresh.hash;
       } else {
         pendingSeedStore.delete(round.periodId);
+      }
+      if (!verifySeedCommitment(revealSeed, updatedHash)) {
+        throw new Error(`Cryptographic seed commitment mismatch for round #${round.periodId}`);
       }
       winningNumber = deriveWinningNumber(revealSeed, round.periodId);
     }

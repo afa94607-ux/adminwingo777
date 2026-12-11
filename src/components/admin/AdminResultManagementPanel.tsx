@@ -5,8 +5,12 @@ import {
   ChevronRight,
   Clock,
   Eye,
+  FileSearch,
+  PauseCircle,
+  PlayCircle,
   RefreshCw,
   Search,
+  Settings,
   ShieldCheck,
   Trash2,
   X,
@@ -79,12 +83,19 @@ export function AdminResultManagementPanel({
   const [savingDemo, setSavingDemo] = useState(false);
   const [demoItems, setDemoItems] = useState<any[]>([]);
 
-  // Section 3: Official Results History (independent 4 game tabs, search, pagination)
+  // Section 3: Official Results History (independent 4 game tabs, search, pagination, audit history)
   const [historyMode, setHistoryMode] = useState<WinGoMode>('1m');
+  const [historyView, setHistoryView] = useState<'results' | 'audit'>('results');
   const [historySearch, setHistorySearch] = useState('');
   const [historyPage, setHistoryPage] = useState(1);
   const [historyData, setHistoryData] = useState<any>(null);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  // Schedule & Pause controls
+  const [cutoffInput, setCutoffInput] = useState('10');
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [togglingPause, setTogglingPause] = useState(false);
 
   // Clean modal for Round Details (read-only)
   const [viewRoundModal, setViewRoundModal] = useState<any>(null);
@@ -107,6 +118,8 @@ export function AdminResultManagementPanel({
       }
       setGameData(ov);
       setDemoItems(demoRes.items || []);
+      const c = ov?.ruleset?.config?.cutoffs?.[gameMode];
+      if (typeof c === 'number') setCutoffInput(String(c));
     } catch (err: any) {
       onNotify(err?.message || 'Unable to load game round data.', true);
     }
@@ -125,6 +138,7 @@ export function AdminResultManagementPanel({
         cache: 'no-store',
       });
       setHistoryData(res?.history || { items: [], pagination: { page: 1, totalPages: 1, total: 0 } });
+      setAuditLogs(res?.auditLogs || []);
     } catch (err: any) {
       onNotify(err?.message || 'Unable to load Official Results History.', true);
     } finally {
@@ -197,6 +211,46 @@ export function AdminResultManagementPanel({
 
   const activeDemoItems = demoItems.filter((d: any) => d.status === 'scheduled');
   const errorRounds = (gameData?.pendingReviewRounds || []).filter((r: any) => Boolean(r.processingError));
+
+  const handleSaveSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canMutate) return;
+    setSavingSchedule(true);
+    try {
+      await apiFetch('/api/admin/result-management/schedule-config', {
+        method: 'PUT',
+        body: JSON.stringify({ mode: gameMode, bettingCutoffSeconds: Number(cutoffInput) }),
+      });
+      onNotify(`Saved ${MODE_LABELS[gameMode]} betting cutoff (${cutoffInput}s).`);
+      await loadGameSection();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to save schedule rule.', true);
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleTogglePause = async () => {
+    if (!canMutate) return;
+    setTogglingPause(true);
+    const nextPaused = !gameData?.modePaused;
+    try {
+      await apiFetch('/api/admin/result-management/pause', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: gameMode,
+          paused: nextPaused,
+          reason: nextPaused ? 'Paused via Admin Result Management' : 'Resumed via Admin Result Management',
+        }),
+      });
+      onNotify(`${MODE_LABELS[gameMode]} ${nextPaused ? 'paused' : 'resumed'}.`);
+      await Promise.all([loadGameSection(), loadHistorySection()]);
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to update pause status.', true);
+    } finally {
+      setTogglingPause(false);
+    }
+  };
 
   const handleOpenViewRound = async (roundId: number) => {
     try {
@@ -442,6 +496,48 @@ export function AdminResultManagementPanel({
             </span>
           </div>
         )}
+
+        {/* Draw Schedule & Pause/Resume Controls */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <form onSubmit={handleSaveSchedule} className="flex flex-wrap items-center gap-2">
+            <Settings className="w-4 h-4 text-slate-500" />
+            <span className="font-semibold text-slate-700">Betting Cutoff (s):</span>
+            <input
+              type="number"
+              min={3}
+              max={gameMode === '30s' ? 25 : 60}
+              disabled={!canMutate}
+              value={cutoffInput}
+              onChange={(e) => setCutoffInput(e.target.value)}
+              className="w-20 h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono-num font-bold text-slate-900"
+            />
+            {canMutate && (
+              <button
+                type="submit"
+                disabled={savingSchedule}
+                className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {savingSchedule ? 'Saving...' : 'Save Schedule'}
+              </button>
+            )}
+          </form>
+
+          {canMutate && (
+            <button
+              type="button"
+              disabled={togglingPause}
+              onClick={handleTogglePause}
+              className={`h-8 px-3.5 rounded-lg font-semibold inline-flex items-center gap-1.5 border cursor-pointer disabled:opacity-50 ${
+                gameData?.modePaused
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+              }`}
+            >
+              {gameData?.modePaused ? <PlayCircle className="w-3.5 h-3.5" /> : <PauseCircle className="w-3.5 h-3.5" />}
+              <span>{gameData?.modePaused ? 'Resume Future Rounds' : 'Pause Future Rounds'}</span>
+            </button>
+          )}
+        </div>
       </section>
 
       {/* ================================================================= */}
@@ -450,7 +546,29 @@ export function AdminResultManagementPanel({
       <section className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         <div className="p-5 border-b border-slate-100 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-display font-bold text-slate-900">Official Results History</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-display font-bold text-slate-900">Official Results History</h2>
+              <div className="inline-flex rounded-xl bg-slate-100 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setHistoryView('results')}
+                  className={`px-3 py-1 rounded-lg font-semibold cursor-pointer ${
+                    historyView === 'results' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Results
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryView('audit')}
+                  className={`px-3 py-1 rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                    historyView === 'audit' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  <FileSearch className="w-3 h-3" /> Audit History ({auditLogs.length})
+                </button>
+              </div>
+            </div>
             <div className="relative text-xs">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -488,7 +606,47 @@ export function AdminResultManagementPanel({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {historyView === 'audit' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <th className="py-3 px-4">Time</th>
+                  <th className="py-3 px-4">Period ID</th>
+                  <th className="py-3 px-4">Action</th>
+                  <th className="py-3 px-4">Number</th>
+                  <th className="py-3 px-4">Source / Evidence</th>
+                  <th className="py-3 px-4">Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {auditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-400">
+                      No audit records for {MODE_LABELS[historyMode]}.
+                    </td>
+                  </tr>
+                ) : (
+                  auditLogs.map((l: any) => (
+                    <tr key={l.id} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-4 text-slate-500 whitespace-nowrap">
+                        {new Date(l.createdAt).toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono-num font-bold text-slate-900">{l.periodId}</td>
+                      <td className="py-2.5 px-4 font-mono text-[#D92D20] font-semibold">{l.action}</td>
+                      <td className="py-2.5 px-4 font-mono-num font-bold">{l.newNumber ?? '—'}</td>
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600 max-w-[200px] truncate">
+                        {l.resultSource || l.evidence || '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600 max-w-[220px] truncate">{l.reason || '—'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 text-slate-500 border-b border-slate-200">
@@ -565,8 +723,9 @@ export function AdminResultManagementPanel({
             </tbody>
           </table>
         </div>
+        )}
 
-        {pagination && (
+        {historyView === 'results' && pagination && (
           <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
             <span>
               Page {pagination.page} of {pagination.totalPages} ({pagination.total} rounds)
@@ -619,12 +778,27 @@ export function AdminResultManagementPanel({
                 <div className="font-bold text-slate-900 uppercase">{viewRoundModal.round?.status}</div>
               </div>
               <div className="p-2.5 rounded-xl bg-slate-50">
-                <div className="text-slate-400">Total Bets</div>
-                <div className="font-mono font-bold text-slate-900">{viewRoundModal.betStats?.betCount ?? 0}</div>
+                <div className="text-slate-400">Total Bets / Wagered</div>
+                <div className="font-mono font-bold text-slate-900">
+                  {viewRoundModal.betStats?.betCount ?? 0} · ${viewRoundModal.round?.totalWagered || '0.00'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50">
+                <div className="text-slate-400">Total Payout</div>
+                <div className="font-mono font-bold text-emerald-700">${viewRoundModal.round?.totalPayout || '0.00'}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50">
+                <div className="text-slate-400">Published At</div>
+                <div className="text-slate-700">
+                  {viewRoundModal.round?.publishedAt ? new Date(viewRoundModal.round.publishedAt).toLocaleString() : 'Pending'}
+                </div>
               </div>
             </div>
-            <div className="p-2.5 rounded-xl bg-slate-50 font-mono text-[11px] break-all">
-              SHA-256 Commitment: {viewRoundModal.round?.serverSeedHash}
+            <div className="p-2.5 rounded-xl bg-slate-50 font-mono text-[11px] break-all space-y-1">
+              <div>SHA-256 Commitment: {viewRoundModal.round?.serverSeedHash}</div>
+              {viewRoundModal.round?.serverSeedReveal && (
+                <div>Server Seed Reveal: {viewRoundModal.round.serverSeedReveal}</div>
+              )}
             </div>
           </div>
         </div>
