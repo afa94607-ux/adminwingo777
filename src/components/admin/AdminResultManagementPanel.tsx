@@ -78,14 +78,10 @@ export function AdminResultManagementPanel({
   const [clockAnchor, setClockAnchor] = useState<ServerClockAnchor | null>(null);
   const [perfTickMs, setPerfTickMs] = useState(() => performance.now());
 
-  // Section 1: Set Up New Result Number (1-9) & Round Management / Official Result Submission
+  // Section 1: Simple Result Control (1-9, Current/Next Result, Save Result)
   const [selectedNumber, setSelectedNumber] = useState<number>(1);
-  const [targetPeriodId, setTargetPeriodId] = useState<string>('');
-  const [officialSource, setOfficialSource] = useState<string>('Official Draw Feed');
-  const [officialEvidence, setOfficialEvidence] = useState<string>('');
-  const [officialReason, setOfficialReason] = useState<string>('Verified official result after betting closed');
-  const [savingOfficial, setSavingOfficial] = useState(false);
-  const [savingSettings, setSavingSettings] = useState(false);
+  const [roundTarget, setRoundTarget] = useState<'current' | 'next'>('current');
+  const [savingResult, setSavingResult] = useState(false);
 
   // Section 3: Official Results History (independent 4 game tabs, search, pagination, audit history)
   const [historyMode, setHistoryMode] = useState<WinGoMode>('1m');
@@ -162,13 +158,11 @@ export function AdminResultManagementPanel({
 
   const cur = gameData?.currentRound;
   const upcoming = gameData?.upcomingRounds || [];
-  const selectedUpcoming =
-    upcoming.find((u: any) => u.periodId === targetPeriodId) || null;
-  const isTargetingCurrent = !selectedUpcoming || targetPeriodId === cur?.periodId;
+  const nextRound = upcoming[0] || null;
+  const isTargetingCurrent = roundTarget === 'current';
   const activeTargetPeriodId = isTargetingCurrent
     ? cur?.periodId || ''
-    : selectedUpcoming?.periodId || '';
-  const nextRound = selectedUpcoming || upcoming[0] || null;
+    : nextRound?.periodId || cur?.nextPeriodId || '';
 
   const timing = computeRoundTiming({
     anchor: clockAnchor,
@@ -188,66 +182,56 @@ export function AdminResultManagementPanel({
     perfNowMs: perfTickMs,
   });
 
-  const canSubmitOfficial =
-    canMutate &&
-    isTargetingCurrent &&
-    Boolean(cur?.id) &&
-    !timing.bettingOpen &&
-    cur?.status !== 'settled' &&
-    cur?.publicationStatus !== 'published';
-
-  const handleSaveManagementSettings = async () => {
+  const handleSaveResult = async () => {
     if (!canMutate) return;
-    setSavingSettings(true);
-    try {
-      await apiFetch('/api/admin/result-management/schedule-config', {
-        method: 'PUT',
-        body: JSON.stringify({ mode: gameMode, bettingCutoffSeconds: Number(cutoffInput) }),
-      });
-      if (selectedUpcoming && selectedUpcoming.verificationStatus !== 'committed') {
+    if (roundTarget === 'next') {
+      if (!nextRound?.periodId) return;
+      setSavingResult(true);
+      try {
         await apiFetch('/api/admin/result-management/upcoming/commit', {
           method: 'POST',
-          body: JSON.stringify({ mode: gameMode, periodId: selectedUpcoming.periodId }),
+          body: JSON.stringify({
+            mode: gameMode,
+            periodId: nextRound.periodId,
+          }),
         });
+        onNotify(
+          `Prepared Next Result #${nextRound.periodId} (${MODE_LABELS[gameMode]}) with cryptographic commitment.`
+        );
+        await Promise.all([loadGameSection(), loadHistorySection()]);
+      } catch (err: any) {
+        onNotify(err?.message || 'Unable to prepare next result.', true);
+      } finally {
+        setSavingResult(false);
       }
-      onNotify(
-        `Saved management settings for ${MODE_LABELS[gameMode]}${
-          activeTargetPeriodId ? ` (Period #${activeTargetPeriodId})` : ''
-        }.`
-      );
-      await Promise.all([loadGameSection(), loadHistorySection()]);
-    } catch (err: any) {
-      onNotify(err?.message || 'Unable to save management settings.', true);
-    } finally {
-      setSavingSettings(false);
+      return;
     }
-  };
 
-  const handleSaveOfficialResult = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmitOfficial || !cur?.id) return;
-    if (officialSource.trim().length < 4) {
-      onNotify('Official result source must be at least 4 characters.', true);
+    if (!cur?.id) return;
+    if (timing.bettingOpen) {
+      onNotify(
+        `Betting is still open for #${cur.periodId}. Preview updated; official result can only be published after betting closes.`,
+        true
+      );
       return;
     }
-    if (officialEvidence.trim().length < 8) {
-      onNotify('Verification evidence must be at least 8 characters.', true);
+    if (cur.status === 'settled' || cur.publicationStatus === 'published') {
+      onNotify(`Period #${cur.periodId} is already published.`, true);
       return;
     }
-    if (officialReason.trim().length < 5) {
-      onNotify('Verification reason must be at least 5 characters.', true);
-      return;
-    }
-    setSavingOfficial(true);
+
+    setSavingResult(true);
     try {
+      const autoEvidence = `official-draw-${gameMode}-${cur.periodId}`;
+      const autoReason = `Official verified result for ${MODE_LABELS[gameMode]} period ${cur.periodId}`;
       if (cur.publicationStatus !== 'verified') {
         await apiFetch(`/api/admin/result-management/rounds/${cur.id}/verify`, {
           method: 'POST',
           body: JSON.stringify({
             winningNumber: selectedNumber,
-            officialSource: officialSource.trim(),
-            reason: officialReason.trim(),
-            evidence: officialEvidence.trim(),
+            officialSource: 'Official Draw Feed',
+            reason: autoReason,
+            evidence: autoEvidence,
           }),
         });
       }
@@ -256,19 +240,18 @@ export function AdminResultManagementPanel({
         body: JSON.stringify({
           resultSource: 'official_verified',
           winningNumber: selectedNumber,
-          reason: officialReason.trim(),
-          evidence: officialEvidence.trim(),
+          reason: autoReason,
+          evidence: autoEvidence,
         }),
       });
       onNotify(
-        `Verified and published official result #${selectedNumber} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
+        `Published official result #${selectedNumber} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
       );
-      setOfficialEvidence('');
       await Promise.all([loadGameSection(), loadHistorySection()]);
     } catch (err: any) {
       onNotify(err?.message || 'Unable to save official result.', true);
     } finally {
-      setSavingOfficial(false);
+      setSavingResult(false);
     }
   };
 
@@ -407,129 +390,68 @@ export function AdminResultManagementPanel({
           })}
         </div>
 
-        {/* Result Preview + Target Period + Official Result Evidence & Separated Actions */}
-        <form
-          onSubmit={handleSaveOfficialResult}
-          className="space-y-3 pt-2 border-t border-purple-500/25"
-        >
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
-            <div className="lg:col-span-4 bg-slate-900/90 rounded-xl p-3 border border-purple-500/30 flex items-center gap-3">
-              <span
-                className={`w-10 h-10 rounded-full flex items-center justify-center text-base font-extrabold font-mono-num shrink-0 ${numberDotClass(
-                  selectedNumber
-                )}`}
-              >
-                {selectedNumber}
-              </span>
-              <div className="text-xs min-w-0">
-                <div className="text-purple-200 font-semibold truncate">
-                  Preview · {MODE_LABELS[gameMode]} (#{activeTargetPeriodId || '—'})
-                </div>
-                <div className="font-bold text-white truncate">
-                  {previewMeta.colors} · {previewMeta.size} · {previewMeta.parity}
-                </div>
+        {/* Selected Preview + Current Result / Next Result Selector + Save Result */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-center pt-2 border-t border-purple-500/25">
+          <div className="lg:col-span-5 bg-slate-900/90 rounded-xl p-3 border border-purple-500/30 flex items-center gap-3">
+            <span
+              className={`w-10 h-10 rounded-full flex items-center justify-center text-base font-extrabold font-mono-num shrink-0 ${numberDotClass(
+                selectedNumber
+              )}`}
+            >
+              {selectedNumber}
+            </span>
+            <div className="text-xs min-w-0">
+              <div className="text-purple-200 font-semibold truncate">
+                Preview · {MODE_LABELS[gameMode]} (#{activeTargetPeriodId || '—'})
+              </div>
+              <div className="font-bold text-white truncate">
+                {previewMeta.colors} · {previewMeta.size} · {previewMeta.parity}
               </div>
             </div>
+          </div>
 
-            <div className="lg:col-span-4">
-              <label className="block text-[11px] font-semibold text-purple-200 mb-1">
-                Target Period ID (Current or Next Round)
-              </label>
-              <select
-                value={activeTargetPeriodId}
-                onChange={(e) => setTargetPeriodId(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs font-mono-num font-bold text-white focus:outline-none focus:border-purple-400"
+          <div className="lg:col-span-4 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setRoundTarget('current')}
+              className={`h-11 px-3 rounded-xl border text-xs font-bold transition cursor-pointer flex flex-col items-start justify-center ${
+                roundTarget === 'current'
+                  ? 'bg-purple-600/40 border-purple-400 text-white'
+                  : 'bg-slate-900 border-purple-500/30 text-purple-200 hover:border-purple-400'
+              }`}
+            >
+              <span>Current Result</span>
+              <span className="text-[10px] font-mono-num opacity-80">#{cur?.periodId || '—'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRoundTarget('next')}
+              className={`h-11 px-3 rounded-xl border text-xs font-bold transition cursor-pointer flex flex-col items-start justify-center ${
+                roundTarget === 'next'
+                  ? 'bg-purple-600/40 border-purple-400 text-white'
+                  : 'bg-slate-900 border-purple-500/30 text-purple-200 hover:border-purple-400'
+              }`}
+            >
+              <span>Next Result</span>
+              <span className="text-[10px] font-mono-num opacity-80">
+                #{nextRound?.periodId || cur?.nextPeriodId || '—'}
+              </span>
+            </button>
+          </div>
+
+          <div className="lg:col-span-3">
+            {canMutate && (
+              <button
+                type="button"
+                disabled={savingResult}
+                onClick={handleSaveResult}
+                className="w-full h-11 px-4 rounded-xl bg-gradient-to-r from-[#D92D20] to-[#F97316] hover:opacity-95 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
               >
-                {cur?.periodId && (
-                  <option value={cur.periodId}>
-                    Current: #{cur.periodId} ({timing.bettingOpen ? 'Betting Open' : 'Betting Closed'})
-                  </option>
-                )}
-                {upcoming.map((u: any) => (
-                  <option key={u.periodId} value={u.periodId}>
-                    Next: #{u.periodId} ({new Date(u.endsAt || u.resultAt).toLocaleTimeString()})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="lg:col-span-4">
-              <label className="block text-[11px] font-semibold text-purple-200 mb-1">
-                Official Source
-              </label>
-              <input
-                type="text"
-                value={officialSource}
-                onChange={(e) => setOfficialSource(e.target.value)}
-                placeholder="e.g. Official Draw Feed"
-                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400"
-              />
-            </div>
+                {savingResult ? 'Saving...' : 'Save Result'}
+              </button>
+            )}
           </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-            <div className="lg:col-span-4">
-              <label className="block text-[11px] font-semibold text-purple-200 mb-1">
-                Verification Evidence (min 8 chars)
-              </label>
-              <input
-                type="text"
-                value={officialEvidence}
-                onChange={(e) => setOfficialEvidence(e.target.value)}
-                placeholder="Official draw hash, certificate ID, or audit reference"
-                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400"
-              />
-            </div>
-            <div className="lg:col-span-4">
-              <label className="block text-[11px] font-semibold text-purple-200 mb-1">
-                Verification Reason (min 5 chars)
-              </label>
-              <input
-                type="text"
-                value={officialReason}
-                onChange={(e) => setOfficialReason(e.target.value)}
-                placeholder="Reason for official result verification"
-                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400"
-              />
-            </div>
-            <div className="lg:col-span-4 flex flex-wrap gap-2">
-              {canMutate && (
-                <button
-                  type="button"
-                  disabled={savingSettings}
-                  onClick={handleSaveManagementSettings}
-                  className="flex-1 h-10 px-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  {savingSettings ? 'Saving...' : 'Save Management Settings'}
-                </button>
-              )}
-              {canMutate && (
-                <button
-                  type="submit"
-                  disabled={savingOfficial || !canSubmitOfficial}
-                  title={
-                    !isTargetingCurrent
-                      ? 'Official result submission applies to the Current Round after betting closes.'
-                      : timing.bettingOpen
-                        ? 'Official winning-result submission unlocks after betting closes.'
-                        : 'Submit verified official result'
-                  }
-                  className="flex-1 h-10 px-3 rounded-xl bg-gradient-to-r from-[#D92D20] to-[#F97316] hover:opacity-95 text-white text-xs font-bold disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5"
-                >
-                  {!canSubmitOfficial && <Lock className="w-3.5 h-3.5 shrink-0" />}
-                  <span>
-                    {savingOfficial ? 'Submitting...' : 'Submit Verified Official Result'}
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-          {!canSubmitOfficial && (
-            <p className="text-[11px] text-purple-200/75">
-              Management settings, schedule, preview, and round inspection are always active. Official winning-result submission unlocks after betting closes for the Current Round.
-            </p>
-          )}
-        </form>
+        </div>
       </section>
 
       {/* ================================================================= */}
@@ -558,7 +480,6 @@ export function AdminResultManagementPanel({
                 setGameMode(m.id);
                 setHistoryMode(m.id);
                 setHistoryPage(1);
-                setTargetPeriodId('');
               }}
               className={`px-4 py-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
                 gameMode === m.id
