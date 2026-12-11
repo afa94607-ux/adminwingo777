@@ -226,18 +226,37 @@ export function AdminResultManagementPanel({
 
     setSavingResult(true);
     try {
+      const currentExposure = Array.isArray(gameData?.currentExposure) ? gameData.currentExposure : [];
+      const totalAcceptedBets = currentExposure.reduce(
+        (sum: number, row: any) => sum + Number(row?.betCount || 0),
+        0
+      );
+
+      const useOfficialSelected = totalAcceptedBets === 0;
+      const payload = useOfficialSelected
+        ? {
+            resultSource: 'official_verified' as const,
+            winningNumber: selectedNumber,
+            reason: `Official verified result for ${MODE_LABELS[gameMode]} period ${cur.periodId}`,
+            evidence: `admin-official-${gameMode}-${cur.periodId}`,
+          }
+        : {
+            resultSource: 'csprng_auto' as const,
+            reason: `Independently verified CSPRNG result for ${MODE_LABELS[gameMode]} period ${cur.periodId} (${totalAcceptedBets} active bets)`,
+          };
+
       const res = await apiFetch<{ round: any }>(`/api/admin/result-management/rounds/${cur.id}/publish`, {
         method: 'POST',
-        body: JSON.stringify({
-          resultSource: 'csprng_auto',
-          reason: `Published independently verified CSPRNG result for ${MODE_LABELS[gameMode]} period ${cur.periodId}`,
-        }),
+        body: JSON.stringify(payload),
       });
       const publishedNum = res?.round?.winningNumber;
+      if (typeof publishedNum !== 'number' || !Number.isInteger(publishedNum)) {
+        throw new Error('Backend did not return a valid published winning number.');
+      }
       onNotify(
-        `Published independently verified official result${
-          typeof publishedNum === 'number' ? ` #${publishedNum}` : ''
-        } for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
+        useOfficialSelected
+          ? `Published official result #${publishedNum} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
+          : `Round has ${totalAcceptedBets} accepted bet(s) — published independently verified CSPRNG result #${publishedNum} for #${cur.periodId}.`
       );
       await Promise.all([loadGameSection(), loadHistorySection()]);
     } catch (err: any) {
@@ -525,234 +544,41 @@ export function AdminResultManagementPanel({
           ))}
         </div>
 
-        {/* Current Active Round + Next Upcoming Round Management */}
+        {/* Compact Single-Row Round Status Strip (no duplicate dashboard cards) */}
         {cur && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
-            {/* 1. CURRENT ACTIVE ROUND */}
-            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full bg-rose-100 text-[#D92D20] text-[10px] font-extrabold tracking-wide uppercase">
-                    Current Active Round
-                  </span>
-                  <span className="text-xs font-bold text-slate-800">{MODE_LABELS[gameMode]}</span>
-                </div>
-                <div className="flex items-center gap-1.5 text-sm font-mono-num font-extrabold text-[#D92D20]">
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>{String(timing.remainingSeconds).padStart(2, '0')}s</span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
-                  <div className="text-[11px] text-slate-500">Current Period ID</div>
-                  <div className="font-mono-num font-bold text-slate-900 mt-0.5">{cur.periodId}</div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
-                  <div className="text-[11px] text-slate-500">Betting Status</div>
-                  <div className={`font-bold mt-0.5 ${timing.bettingOpen ? 'text-emerald-700' : 'text-amber-700'}`}>
-                    {timing.bettingOpen ? 'Betting Open' : 'Betting Closed'} ({timing.cutoffRemainingSeconds}s)
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
-                  <div className="text-[11px] text-slate-500">Scheduled Result Time</div>
-                  <div className="font-mono-num font-semibold text-slate-800 mt-0.5">
-                    {new Date(cur.endsAt).toLocaleTimeString()}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
-                  <div className="text-[11px] text-slate-500">Published Result</div>
-                  <div className="font-mono-num font-bold text-slate-900 mt-0.5">
-                    {cur.winningNumber !== null && cur.winningNumber !== undefined
-                      ? `#${cur.winningNumber} (${cur.publicationStatus || 'published'})`
-                      : `Pending (${cur.publicationStatus || 'scheduled'})`}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
-                  <div className="text-[11px] text-slate-500">Verification Status</div>
-                  <div className="font-semibold text-emerald-700 mt-0.5 capitalize">
-                    {cur.verificationStatus || 'committed'}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
-                  <div className="text-[11px] text-slate-500">Publication Status</div>
-                  <div className="font-semibold text-slate-800 mt-0.5 capitalize">
-                    {cur.publicationStatus || 'scheduled'}
-                  </div>
-                </div>
-              </div>
-
-              {/* Current Lifecycle Progress */}
-              <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1.5 bg-white px-3 py-2 rounded-xl border border-slate-200/70">
-                <span className={timing.bettingOpen ? 'font-bold text-emerald-700' : 'text-slate-400'}>Betting Open</span>
-                <span>→</span>
-                <span className={!timing.bettingOpen && cur.status !== 'settled' ? 'font-bold text-amber-700' : 'text-slate-400'}>Betting Closed</span>
-                <span>→</span>
-                <span>Official Draw</span>
-                <span>→</span>
-                <span>Verification</span>
-                <span>→</span>
-                <span>Settlement</span>
-                <span>→</span>
-                <span className={cur.publicationStatus === 'published' ? 'font-bold text-emerald-700' : ''}>Publication</span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
-                  <Lock className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>
-                    {timing.bettingOpen
-                      ? 'Outcome locked while betting is open'
-                      : 'Awaiting automatic CSPRNG draw & settlement'}
-                  </span>
-                </div>
-                {cur.id && (
-                  <button
-                    type="button"
-                    onClick={() => handleOpenViewRound(cur.id)}
-                    className="h-8 px-3 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Eye className="w-3.5 h-3.5" /> Inspect Official Result
-                  </button>
-                )}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs pt-1">
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-500">Current Period</div>
+              <div className="font-mono-num font-bold text-slate-900 mt-0.5">{cur.periodId}</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-500">Betting Status</div>
+              <div className={`font-bold mt-0.5 ${timing.bettingOpen ? 'text-emerald-700' : 'text-amber-700'}`}>
+                {timing.bettingOpen ? 'Betting Open' : 'Betting Closed'} ({timing.cutoffRemainingSeconds}s)
               </div>
             </div>
-
-            {/* 2. NEXT UPCOMING ROUND */}
-            <div className="rounded-2xl border border-orange-200/80 bg-orange-50/40 p-4 space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-orange-200/70 pb-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800 text-[10px] font-extrabold tracking-wide uppercase">
-                    Next Upcoming Round
-                  </span>
-                  <span className="text-xs font-bold text-slate-800">{MODE_LABELS[gameMode]}</span>
-                </div>
-                <div className="flex items-center gap-1.5 text-sm font-mono-num font-extrabold text-orange-700">
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>{String(nextTiming.remainingSeconds).padStart(2, '0')}s</span>
-                </div>
+            <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200/70">
+              <div className="text-[11px] text-rose-700">Countdown</div>
+              <div className="font-mono-num font-extrabold text-[#D92D20] mt-0.5">
+                {String(timing.remainingSeconds).padStart(2, '0')}s
               </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                <div className="p-2.5 rounded-xl bg-white border border-orange-200/60">
-                  <div className="text-[11px] text-slate-500">Next Period ID</div>
-                  <div className="font-mono-num font-bold text-slate-900 mt-0.5">
-                    {nextRound?.periodId || cur.nextPeriodId || '—'}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-orange-200/60">
-                  <div className="text-[11px] text-slate-500">Scheduled Result Time</div>
-                  <div className="font-mono-num font-semibold text-slate-800 mt-0.5">
-                    {nextRound?.endsAt ? new Date(nextRound.endsAt).toLocaleTimeString() : '—'}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-orange-200/60">
-                  <div className="text-[11px] text-slate-500">Countdown</div>
-                  <div className="font-mono-num font-bold text-orange-700 mt-0.5">
-                    {String(nextTiming.remainingSeconds).padStart(2, '0')}s
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-orange-200/60">
-                  <div className="text-[11px] text-slate-500">Round Status</div>
-                  <div className={`font-bold mt-0.5 capitalize ${gameData?.modePaused ? 'text-amber-700' : 'text-slate-900'}`}>
-                    {gameData?.modePaused ? 'Paused' : nextRound?.roundStatus || 'scheduled'}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-white border border-orange-200/60 sm:col-span-2">
-                  <div className="text-[11px] text-slate-500">Official Result Processing Status</div>
-                  <div className="font-semibold text-emerald-700 mt-0.5">
-                    {nextRound?.verificationStatus === 'committed'
-                      ? `Pre-Committed Seed (${String(nextRound.serverSeedHash || '').slice(0, 10)}…)`
-                      : 'Auto-Commit Scheduled (CSPRNG)'}{' '}
-                    · <span className="capitalize text-slate-600">{nextRound?.publicationStatus || 'scheduled'}</span>
-                  </div>
-                </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-orange-50/70 border border-orange-200/70">
+              <div className="text-[11px] text-orange-800">Next Period</div>
+              <div className="font-mono-num font-bold text-slate-900 mt-0.5">
+                {nextRound?.periodId || cur.nextPeriodId || '—'}
               </div>
-
-              {/* Next Lifecycle Progress */}
-              <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1.5 bg-white px-3 py-2 rounded-xl border border-orange-200/60">
-                <span className="font-bold text-orange-700">Scheduled</span>
-                <span>→</span>
-                <span>Betting Open</span>
-                <span>→</span>
-                <span>Betting Closed</span>
-                <span>→</span>
-                <span>Official Draw</span>
-                <span>→</span>
-                <span>Verification</span>
-                <span>→</span>
-                <span>Settlement</span>
-                <span>→</span>
-                <span>Publication</span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-                {canMutate && nextRound?.periodId && (
-                  nextRound.verificationStatus === 'committed' ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Seed Pre-Committed
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={committingNext}
-                      onClick={handlePreCommitNext}
-                      className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>{committingNext ? 'Committing...' : 'Pre-Commit Seed'}</span>
-                    </button>
-                  )
-                )}
-
-                {canMutate && (
-                  <button
-                    type="button"
-                    disabled={togglingPause}
-                    onClick={handleTogglePause}
-                    className={`h-8 px-3 rounded-lg font-semibold inline-flex items-center gap-1.5 border cursor-pointer disabled:opacity-50 ${
-                      gameData?.modePaused
-                        ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
-                        : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
-                    }`}
-                  >
-                    {gameData?.modePaused ? <PlayCircle className="w-3.5 h-3.5" /> : <PauseCircle className="w-3.5 h-3.5" />}
-                    <span>{gameData?.modePaused ? 'Resume Future Rounds' : 'Pause Future Rounds'}</span>
-                  </button>
-                )}
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-500">Next Result Time</div>
+              <div className="font-mono-num font-semibold text-slate-800 mt-0.5">
+                {nextRound?.endsAt ? new Date(nextRound.endsAt).toLocaleTimeString() : '—'}
               </div>
             </div>
           </div>
         )}
 
-        {errorRounds.length > 0 && (
-          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>
-                Pending automatic retry for {errorRounds.length} round(s): #{errorRounds[0].periodId} ({errorRounds[0].processingError})
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleOpenViewRound(errorRounds[0].id)}
-                className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold cursor-pointer"
-              >
-                Inspect Error
-              </button>
-              <button
-                type="button"
-                onClick={() => loadGameSection()}
-                className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-semibold cursor-pointer"
-              >
-                Retry Now
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Draw Schedule Control */}
+        {/* Draw Schedule & Pause Control */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
           <form onSubmit={handleSaveSchedule} className="flex flex-wrap items-center gap-2">
             <Settings className="w-4 h-4 text-slate-500" />
@@ -776,9 +602,21 @@ export function AdminResultManagementPanel({
               </button>
             )}
           </form>
-          <div className="text-[11px] text-slate-500">
-            Applies to current &amp; upcoming {MODE_LABELS[gameMode]} rounds independently.
-          </div>
+          {canMutate && (
+            <button
+              type="button"
+              disabled={togglingPause}
+              onClick={handleTogglePause}
+              className={`h-8 px-3 rounded-lg font-semibold inline-flex items-center gap-1.5 border cursor-pointer disabled:opacity-50 ${
+                gameData?.modePaused
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+              }`}
+            >
+              {gameData?.modePaused ? <PlayCircle className="w-3.5 h-3.5" /> : <PauseCircle className="w-3.5 h-3.5" />}
+              <span>{gameData?.modePaused ? 'Resume Future Rounds' : 'Pause Future Rounds'}</span>
+            </button>
+          )}
         </div>
       </section>
 

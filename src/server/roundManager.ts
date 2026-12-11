@@ -855,6 +855,11 @@ export async function publishVerifiedRoundResult(params: {
       );
     }
 
+    const roundBets = await tx
+      .select()
+      .from(bets)
+      .where(and(eq(bets.roundId, round.id), eq(bets.status, 'pending')));
+
     let winningNumber: number;
     let revealSeed = pendingSeedStore.get(round.periodId);
     let updatedHash = round.serverSeedHash;
@@ -871,6 +876,12 @@ export async function publishVerifiedRoundResult(params: {
       finalResultSource = round.resultSource;
       pendingSeedStore.delete(round.periodId);
     } else if (params.resultSource === 'official_verified') {
+      if (roundBets.length > 0) {
+        throw Object.assign(
+          new Error('Cannot set a manual winning number on a round with accepted bets. Independent CSPRNG determination is required.'),
+          { statusCode: 409 }
+        );
+      }
       if (
         typeof params.winningNumber !== 'number' ||
         !Number.isInteger(params.winningNumber) ||
@@ -882,12 +893,6 @@ export async function publishVerifiedRoundResult(params: {
       if (!params.reason || params.reason.trim().length < 5 || !params.evidence || params.evidence.trim().length < 8) {
         throw Object.assign(
           new Error('Official verified publication requires both a reason (min 5 chars) and verifiable evidence (min 8 chars).'),
-          { statusCode: 400 }
-        );
-      }
-      if (now.getTime() < round.endsAt.getTime()) {
-        throw Object.assign(
-          new Error('Use Submit for Verification before the scheduled result time; publication occurs at resultAt.'),
           { statusCode: 400 }
         );
       }
@@ -909,10 +914,6 @@ export async function publishVerifiedRoundResult(params: {
     }
 
     const classified = classifyNumber(winningNumber, ruleset.config);
-    const roundBets = await tx
-      .select()
-      .from(bets)
-      .where(and(eq(bets.roundId, round.id), eq(bets.status, 'pending')));
 
     let totalWagered = 0;
     let totalPayout = 0;
