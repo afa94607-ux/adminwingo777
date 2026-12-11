@@ -14,7 +14,6 @@ import {
   Search,
   Settings,
   ShieldCheck,
-  Trash2,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
@@ -79,11 +78,12 @@ export function AdminResultManagementPanel({
   const [clockAnchor, setClockAnchor] = useState<ServerClockAnchor | null>(null);
   const [perfTickMs, setPerfTickMs] = useState(() => performance.now());
 
-  // Section 1: Set Up New Result Number (1-9) for Demo/Test + upcoming period
+  // Section 1: Set Up New Result Number (1-9) & Official Result Submission (after betting closes)
   const [selectedNumber, setSelectedNumber] = useState<number>(1);
-  const [selectedDemoPeriodId, setSelectedDemoPeriodId] = useState<string>('');
-  const [savingDemo, setSavingDemo] = useState(false);
-  const [demoItems, setDemoItems] = useState<any[]>([]);
+  const [officialSource, setOfficialSource] = useState<string>('Official Draw Feed');
+  const [officialEvidence, setOfficialEvidence] = useState<string>('');
+  const [officialReason, setOfficialReason] = useState<string>('Verified official result after betting closed');
+  const [savingOfficial, setSavingOfficial] = useState(false);
 
   // Section 3: Official Results History (independent 4 game tabs, search, pagination, audit history)
   const [historyMode, setHistoryMode] = useState<WinGoMode>('1m');
@@ -106,21 +106,15 @@ export function AdminResultManagementPanel({
   const loadGameSection = useCallback(async () => {
     const t0 = performance.now();
     try {
-      const [ov, demoRes] = await Promise.all([
-        apiFetch<any>(`/api/admin/result-management/overview?mode=${gameMode}&page=1&pageSize=10`, {
-          cache: 'no-store',
-        }),
-        apiFetch<{ items: any[] }>(`/api/admin/result-management/demo-results?mode=${gameMode}`, {
-          cache: 'no-store',
-        }).catch(() => ({ items: [] })),
-      ]);
+      const ov = await apiFetch<any>(`/api/admin/result-management/overview?mode=${gameMode}&page=1&pageSize=10`, {
+        cache: 'no-store',
+      });
       const t1 = performance.now();
       if (typeof ov?.serverTimeMs === 'number') {
         setClockAnchor(createClockAnchor(ov.serverTimeMs, t0, t1));
         setPerfTickMs(t1);
       }
       setGameData(ov);
-      setDemoItems(demoRes.items || []);
       const c = ov?.ruleset?.config?.cutoffs?.[gameMode];
       if (typeof c === 'number') setCutoffInput(String(c));
     } catch (err: any) {
@@ -167,8 +161,6 @@ export function AdminResultManagementPanel({
   const cur = gameData?.currentRound;
   const upcoming = gameData?.upcomingRounds || [];
   const nextRound = upcoming[0] || null;
-  const activeDemoPeriod =
-    upcoming.find((u: any) => u.periodId === selectedDemoPeriodId) || upcoming[0] || null;
 
   const timing = computeRoundTiming({
     anchor: clockAnchor,
@@ -188,41 +180,62 @@ export function AdminResultManagementPanel({
     perfNowMs: perfTickMs,
   });
 
-  const handleSaveDemoResult = async (e: React.FormEvent) => {
+  const canSubmitOfficial =
+    canMutate &&
+    Boolean(cur?.id) &&
+    !timing.bettingOpen &&
+    cur?.status !== 'settled' &&
+    cur?.publicationStatus !== 'published';
+
+  const handleSaveOfficialResult = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canMutate || !activeDemoPeriod) return;
-    setSavingDemo(true);
+    if (!canSubmitOfficial || !cur?.id) return;
+    if (officialSource.trim().length < 4) {
+      onNotify('Official result source must be at least 4 characters.', true);
+      return;
+    }
+    if (officialEvidence.trim().length < 8) {
+      onNotify('Verification evidence must be at least 8 characters.', true);
+      return;
+    }
+    if (officialReason.trim().length < 5) {
+      onNotify('Verification reason must be at least 5 characters.', true);
+      return;
+    }
+    setSavingOfficial(true);
     try {
-      await apiFetch('/api/admin/result-management/demo-results', {
+      if (cur.publicationStatus !== 'verified') {
+        await apiFetch(`/api/admin/result-management/rounds/${cur.id}/verify`, {
+          method: 'POST',
+          body: JSON.stringify({
+            winningNumber: selectedNumber,
+            officialSource: officialSource.trim(),
+            reason: officialReason.trim(),
+            evidence: officialEvidence.trim(),
+          }),
+        });
+      }
+      await apiFetch(`/api/admin/result-management/rounds/${cur.id}/publish`, {
         method: 'POST',
         body: JSON.stringify({
-          mode: gameMode,
-          periodId: activeDemoPeriod.periodId,
-          testNumber: selectedNumber,
+          resultSource: 'official_verified',
+          winningNumber: selectedNumber,
+          reason: officialReason.trim(),
+          evidence: officialEvidence.trim(),
         }),
       });
       onNotify(
-        `Saved test result #${selectedNumber} for ${MODE_LABELS[gameMode]} period #${activeDemoPeriod.periodId}.`
+        `Verified and published official result #${selectedNumber} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
       );
-      await loadGameSection();
+      setOfficialEvidence('');
+      await Promise.all([loadGameSection(), loadHistorySection()]);
     } catch (err: any) {
-      onNotify(err?.message || 'Unable to save test result.', true);
+      onNotify(err?.message || 'Unable to save official result.', true);
     } finally {
-      setSavingDemo(false);
+      setSavingOfficial(false);
     }
   };
 
-  const handleDeleteDemo = async (id: number) => {
-    try {
-      await apiFetch(`/api/admin/result-management/demo-results/${id}`, { method: 'DELETE' });
-      onNotify('Demo test setup removed.');
-      await loadGameSection();
-    } catch (err: any) {
-      onNotify(err?.message || 'Unable to remove demo test setup.', true);
-    }
-  };
-
-  const activeDemoItems = demoItems.filter((d: any) => d.status === 'scheduled');
   const errorRounds = (gameData?.pendingReviewRounds || []).filter((r: any) => Boolean(r.processingError));
 
   const handleSaveSchedule = async (e: React.FormEvent) => {
@@ -310,12 +323,18 @@ export function AdminResultManagementPanel({
               Set Up New Result Number
             </h2>
             <p className="text-xs text-purple-200/80 mt-0.5">
-              Select 1–9 for isolated Demo/Test setup ({MODE_LABELS[gameMode]}). Live production rounds remain protected by cryptographic draw &amp; official verification.
+              {MODE_LABELS[gameMode]} · Period #{cur?.periodId || '—'} ·{' '}
+              {timing.bettingOpen
+                ? 'Betting is open — official result submission is locked until betting closes.'
+                : 'Betting is closed — submit independently verified official result & evidence.'}
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs">
             <span className="px-3 py-1 rounded-full bg-purple-500/20 border border-purple-400/40 text-purple-100 font-semibold">
               {MODE_LABELS[gameMode]}
+            </span>
+            <span className="px-3 py-1 rounded-full bg-slate-900 border border-purple-400/40 font-mono-num text-purple-100 font-bold">
+              #{cur?.periodId || '—'}
             </span>
           </div>
         </div>
@@ -352,87 +371,93 @@ export function AdminResultManagementPanel({
           })}
         </div>
 
-        {/* Result Preview + Upcoming Period Selector + Save Control */}
+        {/* Result Preview + Official Result Evidence & Save Official Result (after betting closes) */}
         <form
-          onSubmit={handleSaveDemoResult}
-          className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-end pt-2 border-t border-purple-500/25"
+          onSubmit={handleSaveOfficialResult}
+          className="space-y-3 pt-2 border-t border-purple-500/25"
         >
-          <div className="lg:col-span-4 bg-slate-900/90 rounded-xl p-3 border border-purple-500/30 flex items-center gap-3">
-            <span
-              className={`w-10 h-10 rounded-full flex items-center justify-center text-base font-extrabold font-mono-num shrink-0 ${numberDotClass(
-                selectedNumber
-              )}`}
-            >
-              {selectedNumber}
-            </span>
-            <div className="text-xs min-w-0">
-              <div className="text-purple-200 font-semibold">Selected Preview</div>
-              <div className="font-bold text-white truncate">
-                {previewMeta.colors} · {previewMeta.size} · {previewMeta.parity}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+            <div className="lg:col-span-5 bg-slate-900/90 rounded-xl p-3 border border-purple-500/30 flex items-center gap-3">
+              <span
+                className={`w-10 h-10 rounded-full flex items-center justify-center text-base font-extrabold font-mono-num shrink-0 ${numberDotClass(
+                  selectedNumber
+                )}`}
+              >
+                {selectedNumber}
+              </span>
+              <div className="text-xs min-w-0">
+                <div className="text-purple-200 font-semibold">
+                  Selected Preview · {MODE_LABELS[gameMode]} (#{cur?.periodId || '—'})
+                </div>
+                <div className="font-bold text-white truncate">
+                  {previewMeta.colors} · {previewMeta.size} · {previewMeta.parity}
+                </div>
               </div>
+            </div>
+
+            <div className="lg:col-span-4">
+              <label className="block text-[11px] font-semibold text-purple-200 mb-1">
+                Official Source
+              </label>
+              <input
+                type="text"
+                value={officialSource}
+                onChange={(e) => setOfficialSource(e.target.value)}
+                disabled={!canSubmitOfficial}
+                placeholder="e.g. Official Draw Feed"
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400 disabled:opacity-50"
+              />
+            </div>
+
+            <div className="lg:col-span-3 flex items-end">
+              {canMutate && (
+                <button
+                  type="submit"
+                  disabled={savingOfficial || !canSubmitOfficial}
+                  className="w-full h-10 px-4 rounded-xl bg-gradient-to-r from-[#D92D20] to-[#F97316] hover:opacity-95 text-white text-xs font-bold disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5"
+                >
+                  {!canSubmitOfficial && <Lock className="w-3.5 h-3.5" />}
+                  <span>
+                    {savingOfficial
+                      ? 'Submitting...'
+                      : timing.bettingOpen
+                        ? 'Locked (Betting Open)'
+                        : 'Save Official Result'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="lg:col-span-5">
-            <label className="block text-[11px] font-semibold text-purple-200 mb-1">
-              Upcoming Period ID ({MODE_LABELS[gameMode]})
-            </label>
-            <select
-              value={activeDemoPeriod?.periodId || ''}
-              onChange={(e) => setSelectedDemoPeriodId(e.target.value)}
-              className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs font-mono-num font-bold text-white focus:outline-none focus:border-purple-400"
-            >
-              {upcoming.map((u: any) => (
-                <option key={u.periodId} value={u.periodId}>
-                  #{u.periodId} ({new Date(u.endsAt || u.resultAt).toLocaleTimeString()})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-3 flex gap-2">
-            {canMutate && (
-              <button
-                type="submit"
-                disabled={savingDemo || !activeDemoPeriod}
-                className="flex-1 h-10 px-4 rounded-xl bg-gradient-to-r from-[#D92D20] to-[#F97316] hover:opacity-95 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-              >
-                {savingDemo ? 'Saving...' : 'Save Test Result'}
-              </button>
-            )}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-purple-200 mb-1">
+                Verification Evidence (min 8 chars)
+              </label>
+              <input
+                type="text"
+                value={officialEvidence}
+                onChange={(e) => setOfficialEvidence(e.target.value)}
+                disabled={!canSubmitOfficial}
+                placeholder="Official draw hash, certificate ID, or audit reference"
+                className="w-full h-9 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400 disabled:opacity-50"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-purple-200 mb-1">
+                Verification Reason (min 5 chars)
+              </label>
+              <input
+                type="text"
+                value={officialReason}
+                onChange={(e) => setOfficialReason(e.target.value)}
+                disabled={!canSubmitOfficial}
+                placeholder="Reason for official result verification"
+                className="w-full h-9 px-3 rounded-xl bg-slate-900 border border-purple-500/40 text-xs text-white focus:outline-none focus:border-purple-400 disabled:opacity-50"
+              />
+            </div>
           </div>
         </form>
-
-        {activeDemoItems.length > 0 && (
-          <div className="flex flex-wrap gap-2 pt-1 text-xs">
-            {activeDemoItems.slice(0, 5).map((d: any) => (
-              <div
-                key={d.id}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-purple-500/30"
-              >
-                <span className="font-mono-num font-bold text-purple-200">#{d.periodId}</span>
-                <span
-                  className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-bold ${numberDotClass(
-                    d.testNumber
-                  )}`}
-                >
-                  {d.testNumber}
-                </span>
-                <span className="text-[10px] uppercase text-slate-300">{d.status}</span>
-                {canMutate && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteDemo(d.id)}
-                    className="text-rose-400 hover:text-rose-300 cursor-pointer"
-                    title="Remove"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
       </section>
 
       {/* ================================================================= */}
@@ -461,7 +486,6 @@ export function AdminResultManagementPanel({
                 setGameMode(m.id);
                 setHistoryMode(m.id);
                 setHistoryPage(1);
-                setSelectedDemoPeriodId('');
               }}
               className={`px-4 py-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
                 gameMode === m.id
