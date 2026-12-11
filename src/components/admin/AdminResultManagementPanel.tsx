@@ -98,8 +98,12 @@ export function AdminResultManagementPanel({
   const [togglingPause, setTogglingPause] = useState(false);
   const [committingNext, setCommittingNext] = useState(false);
 
-  // Clean modal for Round Details (read-only)
+  // Clean modal for Round Details & Audited Correction
   const [viewRoundModal, setViewRoundModal] = useState<any>(null);
+  const [correctNumber, setCorrectNumber] = useState<string>('0');
+  const [correctReason, setCorrectReason] = useState<string>('');
+  const [correctEvidence, setCorrectEvidence] = useState<string>('');
+  const [savingCorrection, setSavingCorrection] = useState(false);
 
   const loadGameSection = useCallback(async () => {
     const t0 = performance.now();
@@ -309,8 +313,46 @@ export function AdminResultManagementPanel({
     try {
       const res = await apiFetch<any>(`/api/admin/result-management/rounds/${roundId}`);
       setViewRoundModal(res);
+      setCorrectNumber(String(res?.round?.winningNumber ?? 0));
+      setCorrectReason('');
+      setCorrectEvidence('');
     } catch (err: any) {
       onNotify(err?.message || 'Unable to load round details.', true);
+    }
+  };
+
+  const handleCorrectResult = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const roundId = viewRoundModal?.round?.id;
+    if (!canMutate || !roundId) return;
+    if (correctReason.trim().length < 8) {
+      onNotify('Correction reason must be at least 8 characters.', true);
+      return;
+    }
+    if (correctEvidence.trim().length < 8) {
+      onNotify('Verifiable evidence must be at least 8 characters.', true);
+      return;
+    }
+    setSavingCorrection(true);
+    try {
+      await apiFetch(`/api/admin/result-management/rounds/${roundId}/correct`, {
+        method: 'POST',
+        body: JSON.stringify({
+          newWinningNumber: Number(correctNumber),
+          reason: correctReason.trim(),
+          evidence: correctEvidence.trim(),
+        }),
+      });
+      onNotify(`Audited correction applied for period #${viewRoundModal.round.periodId}.`);
+      await Promise.all([
+        handleOpenViewRound(roundId),
+        loadGameSection(),
+        loadHistorySection(),
+      ]);
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to apply audited correction.', true);
+    } finally {
+      setSavingCorrection(false);
     }
   };
 
@@ -327,7 +369,7 @@ export function AdminResultManagementPanel({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-purple-500/25 pb-4">
           <div>
             <h2 className="text-base sm:text-lg font-display font-extrabold text-white tracking-tight">
-              Set Up New Result Number
+              SET UP RESULT NUMBER
             </h2>
             <p className="text-xs text-purple-200/80 mt-0.5">
               {MODE_LABELS[gameMode]} · Period #{cur?.periodId || '—'} ·{' '}
@@ -427,15 +469,18 @@ export function AdminResultManagementPanel({
             </button>
           </div>
 
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-3 flex items-center gap-2">
+            <span className="px-2.5 py-2 rounded-xl bg-slate-900 border border-purple-400/40 font-mono-num text-[11px] font-bold text-purple-100 shrink-0">
+              #{activeTargetPeriodId || '—'}
+            </span>
             {canMutate && (
               <button
                 type="button"
                 disabled={savingResult}
                 onClick={handleSaveResult}
-                className="w-full h-11 px-4 rounded-xl bg-gradient-to-r from-[#D92D20] to-[#F97316] hover:opacity-95 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                className="flex-1 h-11 px-4 rounded-xl bg-gradient-to-r from-[#D92D20] to-[#F97316] hover:opacity-95 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
               >
-                {savingResult ? 'Saving...' : 'Save Result'}
+                {savingResult ? 'Saving...' : 'SAVE RESULT'}
               </button>
             )}
           </div>
@@ -510,15 +555,17 @@ export function AdminResultManagementPanel({
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
-                  <div className="text-[11px] text-slate-500">Betting Closing Time</div>
+                  <div className="text-[11px] text-slate-500">Scheduled Result Time</div>
                   <div className="font-mono-num font-semibold text-slate-800 mt-0.5">
-                    {new Date(cur.closesAt).toLocaleTimeString()}
+                    {new Date(cur.endsAt).toLocaleTimeString()}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
-                  <div className="text-[11px] text-slate-500">Official Result Status</div>
-                  <div className="font-semibold text-slate-900 mt-0.5 capitalize">
-                    {cur.resultStatus || 'pending'} ({cur.resultSource === 'csprng_auto' ? 'Auto CSPRNG' : cur.resultSource || 'csprng_auto'})
+                  <div className="text-[11px] text-slate-500">Published Result</div>
+                  <div className="font-mono-num font-bold text-slate-900 mt-0.5">
+                    {cur.winningNumber !== null && cur.winningNumber !== undefined
+                      ? `#${cur.winningNumber} (${cur.publicationStatus || 'published'})`
+                      : `Pending (${cur.publicationStatus || 'scheduled'})`}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white border border-slate-200/70">
@@ -957,15 +1004,15 @@ export function AdminResultManagementPanel({
         )}
       </section>
 
-      {/* View Round Details Modal */}
+      {/* View Round Details & Audited Result Correction Modal */}
       {viewRoundModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg p-6 space-y-4 text-xs">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-bold text-slate-900">
                 Round #{viewRoundModal.round?.periodId} ({MODE_LABELS[(viewRoundModal.round?.mode as WinGoMode) || '1m']})
               </h3>
-              <button type="button" onClick={() => setViewRoundModal(null)} className="p-1 text-slate-500">
+              <button type="button" onClick={() => setViewRoundModal(null)} className="p-1 text-slate-500 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1005,6 +1052,78 @@ export function AdminResultManagementPanel({
                 <div>Server Seed Reveal: {viewRoundModal.round.serverSeedReveal}</div>
               )}
             </div>
+
+            {canMutate && viewRoundModal.round?.status === 'settled' && (
+              <form onSubmit={handleCorrectResult} className="border-t border-slate-100 pt-3 space-y-2.5">
+                <div className="font-bold text-slate-800">Audited Result Correction</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Corrected Number (0–9)</label>
+                    <select
+                      value={correctNumber}
+                      onChange={(e) => setCorrectNumber(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono-num font-bold text-slate-900"
+                    >
+                      {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                        <option key={n} value={n}>
+                          {n} ({classifyDisplay(n).colors} · {classifyDisplay(n).size})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Correction Reason (min 8)</label>
+                    <input
+                      type="text"
+                      value={correctReason}
+                      onChange={(e) => setCorrectReason(e.target.value)}
+                      placeholder="Reason for correction"
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Evidence (min 8)</label>
+                    <input
+                      type="text"
+                      value={correctEvidence}
+                      onChange={(e) => setCorrectEvidence(e.target.value)}
+                      placeholder="Audit evidence ref"
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-900"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingCorrection}
+                  className="h-9 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {savingCorrection ? 'Applying Correction...' : 'Apply Audited Correction'}
+                </button>
+              </form>
+            )}
+
+            {Array.isArray(viewRoundModal.auditLogs) && viewRoundModal.auditLogs.length > 0 && (
+              <div className="border-t border-slate-100 pt-3 space-y-2">
+                <div className="font-bold text-slate-800">Round Audit Trail</div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {viewRoundModal.auditLogs.map((log: any) => (
+                    <div key={log.id} className="p-2 rounded-lg bg-slate-50 border border-slate-200/70 text-[11px]">
+                      <div className="flex items-center justify-between font-semibold text-slate-800">
+                        <span>{log.action}</span>
+                        <span className="text-slate-500">{new Date(log.createdAt).toLocaleString()}</span>
+                      </div>
+                      <div className="text-slate-600 mt-0.5">
+                        {log.previousNumber !== null && log.previousNumber !== undefined
+                          ? `${log.previousNumber} → ${log.newNumber}`
+                          : `Number: ${log.newNumber ?? '—'}`}{' '}
+                        · By: {log.adminEmail || `Admin #${log.adminUserId || 'system'}`}
+                      </div>
+                      {log.reason && <div className="text-slate-500 mt-0.5">Reason: {log.reason}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
