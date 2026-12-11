@@ -222,34 +222,22 @@ export function AdminResultManagementPanel({
 
     setSavingResult(true);
     try {
-      const autoEvidence = `official-draw-${gameMode}-${cur.periodId}`;
-      const autoReason = `Official verified result for ${MODE_LABELS[gameMode]} period ${cur.periodId}`;
-      if (cur.publicationStatus !== 'verified') {
-        await apiFetch(`/api/admin/result-management/rounds/${cur.id}/verify`, {
-          method: 'POST',
-          body: JSON.stringify({
-            winningNumber: selectedNumber,
-            officialSource: 'Official Draw Feed',
-            reason: autoReason,
-            evidence: autoEvidence,
-          }),
-        });
-      }
-      await apiFetch(`/api/admin/result-management/rounds/${cur.id}/publish`, {
+      const res = await apiFetch<{ round: any }>(`/api/admin/result-management/rounds/${cur.id}/publish`, {
         method: 'POST',
         body: JSON.stringify({
-          resultSource: 'official_verified',
-          winningNumber: selectedNumber,
-          reason: autoReason,
-          evidence: autoEvidence,
+          resultSource: 'csprng_auto',
+          reason: `Published independently verified CSPRNG result for ${MODE_LABELS[gameMode]} period ${cur.periodId}`,
         }),
       });
+      const publishedNum = res?.round?.winningNumber;
       onNotify(
-        `Published official result #${selectedNumber} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
+        `Published independently verified official result${
+          typeof publishedNum === 'number' ? ` #${publishedNum}` : ''
+        } for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
       );
       await Promise.all([loadGameSection(), loadHistorySection()]);
     } catch (err: any) {
-      onNotify(err?.message || 'Unable to save official result.', true);
+      onNotify(err?.message || 'Unable to publish official result.', true);
     } finally {
       setSavingResult(false);
     }
@@ -776,18 +764,28 @@ export function AdminResultManagementPanel({
                 </button>
               </div>
             </div>
-            <div className="relative text-xs">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={historySearch}
-                onChange={(e) => {
-                  setHistorySearch(e.target.value);
-                  setHistoryPage(1);
-                }}
-                placeholder="Search Period ID..."
-                className="h-9 pl-8 pr-3 rounded-xl border border-slate-200 bg-slate-50 w-56 focus:outline-none focus:border-[#D92D20]"
-              />
+            <div className="flex items-center gap-2 text-xs">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => {
+                    setHistorySearch(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                  placeholder="Search Period ID..."
+                  className="h-9 pl-8 pr-3 rounded-xl border border-slate-200 bg-slate-50 w-52 focus:outline-none focus:border-[#D92D20]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => loadHistorySection()}
+                className="h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`} />
+                <span>{at(adminLang, 'refresh')}</span>
+              </button>
             </div>
           </div>
 
