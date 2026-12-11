@@ -580,9 +580,13 @@ export function AdminResultManagementPanel({
               </div>
 
               {cur && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 text-xs">
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
-                    <div className="text-slate-500">Round Number</div>
+                    <div className="text-slate-500">Game Type</div>
+                    <div className="font-bold text-slate-900 mt-1">{MODE_LABELS[mode]}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-slate-500">Round ID</div>
                     <div className="font-mono-num font-bold text-slate-900 mt-1">{cur.periodId}</div>
                   </div>
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200/70">
@@ -598,9 +602,37 @@ export function AdminResultManagementPanel({
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
-                    <div className="text-slate-500">Scheduled Result</div>
+                    <div className="text-slate-500">Betting Closing Time</div>
+                    <div className="font-mono-num font-semibold text-slate-800 mt-1">
+                      {new Date(cur.closesAt).toLocaleTimeString()}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-slate-500">Scheduled Result Time</div>
                     <div className="font-mono-num font-semibold text-slate-800 mt-1">
                       {new Date(cur.endsAt).toLocaleTimeString()}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-slate-500">Verification Status</div>
+                    <div className="mt-1">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                          cur.resultStatus === 'verified'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {cur.resultStatus === 'verified' ? 'Verified' : cur.resultStatus || 'Scheduled'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <div className="text-slate-500">Publication Status</div>
+                    <div className="mt-1">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border bg-slate-100 text-slate-700 border-slate-200">
+                        {cur.publicationStatus || cur.resultStatus || 'Scheduled'}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -643,9 +675,24 @@ export function AdminResultManagementPanel({
                 <Settings className="w-4 h-4 text-[#D92D20]" />
                 <h3 className="text-sm font-bold text-slate-900">Draw Schedule Rules</h3>
               </div>
-              <p className="text-xs text-slate-500">
-                Active Ruleset: <strong>{data?.ruleset?.version || 'v1.0'}</strong>
-              </p>
+              <div className="text-xs text-slate-500 space-y-1">
+                <div>
+                  Active Ruleset: <strong>{data?.ruleset?.version || 'v1.0'}</strong> ·{' '}
+                  <span className={data?.modePaused ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
+                    {data?.modePaused ? 'Paused' : 'Running'}
+                  </span>
+                </div>
+                <div>
+                  Duration:{' '}
+                  <strong className="font-mono-num">
+                    {mode === '30s' ? '30s' : mode === '1m' ? '60s' : mode === '3m' ? '180s' : '300s'}
+                  </strong>{' '}
+                  · Saved Cutoff:{' '}
+                  <strong className="font-mono-num">
+                    {data?.ruleset?.config?.cutoffs?.[mode] ?? cutoffInput}s
+                  </strong>
+                </div>
+              </div>
               <form onSubmit={handleSaveCutoff} className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -655,7 +702,7 @@ export function AdminResultManagementPanel({
                     ref={cutoffInputRef}
                     type="number"
                     min={3}
-                    max={60}
+                    max={mode === '30s' ? 25 : 60}
                     disabled={!canMutate}
                     value={cutoffInput}
                     onChange={(e) => setCutoffInput(e.target.value)}
@@ -785,22 +832,36 @@ export function AdminResultManagementPanel({
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                         {at(adminLang, 'live_winning_num')}
                       </label>
-                      <div className="flex flex-wrap gap-1.5">
-                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            disabled={targetBettingOpen || targetIsVerified}
-                            onClick={() => setLiveEntryNumber(n)}
-                            className={`w-9 h-9 rounded-xl text-xs font-extrabold font-mono-num border transition cursor-pointer disabled:opacity-40 ${
-                              displayLiveNumber === n
-                                ? 'bg-[#D92D20] text-white border-[#D92D20] shadow-xs'
-                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                            }`}
-                          >
-                            {n}
-                          </button>
-                        ))}
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => {
+                          const meta = classifyDisplay(n);
+                          const selected = displayLiveNumber === n;
+                          return (
+                            <button
+                              key={n}
+                              type="button"
+                              disabled={targetBettingOpen || targetIsVerified}
+                              onClick={() => setLiveEntryNumber(n)}
+                              title={`${n} · ${meta.colors} · ${meta.size} · ${meta.parity}`}
+                              className={`p-1.5 rounded-xl border transition cursor-pointer disabled:opacity-40 flex flex-col items-center gap-0.5 ${
+                                selected
+                                  ? 'bg-[#D92D20] text-white border-[#D92D20] shadow-xs'
+                                  : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              <span
+                                className={`w-6 h-6 rounded-full inline-flex items-center justify-center text-xs font-extrabold font-mono-num ${
+                                  selected ? 'bg-white text-[#D92D20]' : numberDotClass(n)
+                                }`}
+                              >
+                                {n}
+                              </span>
+                              <span className={`text-[9px] font-semibold leading-tight ${selected ? 'text-white/95' : 'text-slate-500'}`}>
+                                {meta.size} · {meta.parity}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
@@ -1052,7 +1113,26 @@ export function AdminResultManagementPanel({
                 {canMutate && (
                   <button
                     type="button"
-                    onClick={() => cutoffInputRef.current?.focus()}
+                    disabled={preCommitting || selectedUpcoming.verificationStatus === 'committed'}
+                    onClick={() => handlePreCommitUpcoming(selectedUpcoming)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    {selectedUpcoming.verificationStatus === 'committed'
+                      ? at(adminLang, 'nrm_committed')
+                      : preCommitting
+                        ? '...'
+                        : 'Pre-Commit Seed'}
+                  </button>
+                )}
+
+                {canMutate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cutoffInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      cutoffInputRef.current?.focus();
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
                   >
                     <Settings className="w-3.5 h-3.5" />
