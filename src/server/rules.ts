@@ -4,6 +4,7 @@ export type WinGoMode = '30s' | '1m' | '3m' | '5m';
 export type BetCategory = 'color' | 'number' | 'size';
 export type ColorSelection = 'green' | 'violet' | 'red';
 export type SizeSelection = 'big' | 'small';
+export type ParitySelection = 'odd' | 'even';
 
 export interface ModeScheduleConfig {
   mode: WinGoMode;
@@ -228,6 +229,13 @@ export function classifyNumber(
     throw new Error(`Invalid WinGo number: ${num}`);
   }
   return entry;
+}
+
+export function getNumberParity(num: number): ParitySelection {
+  if (!Number.isInteger(num) || num < 0 || num > 9) {
+    throw new Error(`Invalid WinGo number: ${num}`);
+  }
+  return num % 2 === 1 ? 'odd' : 'even';
 }
 
 export function validateSelection(category: BetCategory, selection: string): boolean {

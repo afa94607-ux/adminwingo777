@@ -35,7 +35,7 @@ const MODE_LABELS: Record<WinGoMode, string> = {
 };
 
 function classifyDisplay(num: number | null) {
-  if (num === null || num === undefined) return { colors: '-', size: '-' };
+  if (num === null || num === undefined) return { colors: '-', size: '-', parity: '-' };
   const colors =
     num === 0
       ? 'Red + Violet'
@@ -45,7 +45,8 @@ function classifyDisplay(num: number | null) {
       ? 'Green'
       : 'Red';
   const size = num >= 5 ? 'Big' : 'Small';
-  return { colors, size };
+  const parity = num % 2 === 1 ? 'Odd' : 'Even';
+  return { colors, size, parity };
 }
 
 function numberDotClass(num: number | null) {
@@ -831,7 +832,7 @@ export function AdminResultManagementPanel({
                           {displayLiveNumber}
                         </span>
                         <span className="font-bold text-slate-800 truncate">
-                          {classifyDisplay(displayLiveNumber).colors} · {classifyDisplay(displayLiveNumber).size}
+                          {classifyDisplay(displayLiveNumber).colors} · {classifyDisplay(displayLiveNumber).size} · {classifyDisplay(displayLiveNumber).parity}
                         </span>
                       </div>
                     </div>
@@ -1171,7 +1172,7 @@ export function AdminResultManagementPanel({
                         {demoTestNumber}
                       </span>
                       <span className="font-bold text-slate-800 truncate">
-                        {demoPreview.colors} · {demoPreview.size}
+                        {demoPreview.colors} · {demoPreview.size} · {demoPreview.parity}
                       </span>
                     </div>
                   </div>
@@ -1244,7 +1245,7 @@ export function AdminResultManagementPanel({
                                   {d.testNumber}
                                 </span>
                                 <span className="font-semibold text-slate-700">
-                                  {disp.colors} · {disp.size}
+                                  {disp.colors} · {disp.size} · {disp.parity}
                                 </span>
                               </div>
                             </td>
@@ -1428,12 +1429,16 @@ export function AdminResultManagementPanel({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                  <th className="py-3 px-4">Round Number</th>
-                  <th className="py-3 px-4">Result Time</th>
+                  <th className="py-3 px-4">Round ID</th>
+                  <th className="py-3 px-4">Game Type</th>
+                  <th className="py-3 px-4">Date &amp; Time</th>
                   <th className="py-3 px-4">Winning Number</th>
-                  <th className="py-3 px-4">Color / Big-Small</th>
-                  <th className="py-3 px-4">Source</th>
-                  <th className="py-3 px-4">Publication</th>
+                  <th className="py-3 px-4">Color</th>
+                  <th className="py-3 px-4">Big / Small</th>
+                  <th className="py-3 px-4">Odd / Even</th>
+                  <th className="py-3 px-4">Result Source</th>
+                  <th className="py-3 px-4">Verification</th>
+                  <th className="py-3 px-4">Published At</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -1443,8 +1448,11 @@ export function AdminResultManagementPanel({
                   return (
                     <tr key={r.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-mono-num font-bold text-slate-900">{r.periodId}</td>
-                      <td className="py-3 px-4 text-slate-500">
-                        {new Date(r.settledAt || r.endsAt).toLocaleString()}
+                      <td className="py-3 px-4 font-semibold text-slate-700 whitespace-nowrap">
+                        {MODE_LABELS[(r.mode as WinGoMode) || mode] || r.mode}
+                      </td>
+                      <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
+                        {new Date(r.endsAt).toLocaleString()}
                       </td>
                       <td className="py-3 px-4">
                         <span
@@ -1455,14 +1463,23 @@ export function AdminResultManagementPanel({
                           {r.winningNumber}
                         </span>
                       </td>
+                      <td className="py-3 px-4 font-semibold text-slate-700 whitespace-nowrap">
+                        {disp.colors}
+                      </td>
                       <td className="py-3 px-4 font-semibold text-slate-700">
-                        {disp.colors} · {disp.size}
+                        {disp.size}
+                      </td>
+                      <td className="py-3 px-4 font-semibold text-slate-700">
+                        {disp.parity}
                       </td>
                       <td className="py-3 px-4 font-mono text-[11px] text-slate-600">{r.resultSource}</td>
                       <td className="py-3 px-4">
                         <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold uppercase text-[10px]">
-                          {r.publicationStatus}
+                          {r.verifiedAt ? 'Verified' : r.publicationStatus}
                         </span>
+                      </td>
+                      <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
+                        {new Date(r.publishedAt || r.settledAt || r.endsAt).toLocaleString()}
                       </td>
                       <td className="py-3 px-4 text-right space-x-1.5">
                         <button
@@ -1496,7 +1513,7 @@ export function AdminResultManagementPanel({
                 })}
                 {historyItems.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
+                    <td colSpan={11} className="py-8 text-center text-slate-400">
                       No published results found.
                     </td>
                   </tr>
@@ -1694,12 +1711,15 @@ export function AdminResultManagementPanel({
                     <input
                       type="text"
                       required
-                      minLength={5}
+                      minLength={8}
                       value={publishForm.evidence}
                       onChange={(e) => setPublishForm({ ...publishForm, evidence: e.target.value })}
-                      placeholder="Official draw log / reference ID"
+                      placeholder="Official draw log / reference ID (min 8 chars)"
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl"
                     />
+                    <p className="mt-1.5 text-[11px] font-semibold text-slate-600">
+                      Preview: #{publishForm.winningNumber} ({classifyDisplay(publishForm.winningNumber).colors} · {classifyDisplay(publishForm.winningNumber).size} · {classifyDisplay(publishForm.winningNumber).parity})
+                    </p>
                   </div>
                 </>
               )}
