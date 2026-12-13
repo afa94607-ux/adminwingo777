@@ -590,6 +590,12 @@ export function AdminDashboardFinancialReports({
             <span>{error || s.loadError}</span>
           </div>
         )}
+        {preset === 'custom' && customStart && customEnd && customStart > customEnd && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>Invalid date range: start date must be on or before end date.</span>
+          </div>
+        )}
 
         {/* Date Preset Pills + Custom Range + Sandbox/Real Scope */}
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-1 border-t border-slate-100">

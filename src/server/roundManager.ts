@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, desc, eq, inArray, lte, ne } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lte, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   auditLogs,
@@ -248,6 +248,33 @@ export async function ensureModeRoundAndSequence(mode: WinGoMode, nowMs: number 
 
     // Advance sequentially by exact +1 for this mode ONLY
     let candidatePeriodId = seq.nextPeriodId || incrementPeriodId(seq.currentPeriodId);
+    const [maxModeRow] = await tx
+      .select({ maxPid: sql<string>`MAX(${gameRounds.periodId})` })
+      .from(gameRounds)
+      .where(eq(gameRounds.mode, mode));
+    if (
+      maxModeRow?.maxPid &&
+      isValidPeriodId(maxModeRow.maxPid) &&
+      isValidPeriodId(candidatePeriodId) &&
+      BigInt(maxModeRow.maxPid) >= BigInt(candidatePeriodId)
+    ) {
+      // Only jump past settled/expired rows so an active future 'scheduled' round can still be reused
+      const [futureScheduled] = await tx
+        .select({ minPid: sql<string>`MIN(${gameRounds.periodId})` })
+        .from(gameRounds)
+        .where(
+          and(
+            eq(gameRounds.mode, mode),
+            eq(gameRounds.status, 'scheduled'),
+            gt(gameRounds.endsAt, new Date(nowMs))
+          )
+        );
+      if (futureScheduled?.minPid && isValidPeriodId(futureScheduled.minPid)) {
+        candidatePeriodId = futureScheduled.minPid;
+      } else {
+        candidatePeriodId = incrementPeriodId(maxModeRow.maxPid);
+      }
+    }
     const aligned = getRoundSchedule(mode, nowMs, ruleset.config);
     const seamless =
       currentRound &&

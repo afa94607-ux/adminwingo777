@@ -120,10 +120,10 @@ adminRouter.get('/dashboard', async (_req, res) => {
         .leftJoin(users, eq(ledgerTransactions.userId, users.id))
         .orderBy(desc(ledgerTransactions.createdAt))
         .limit(12),
-      getLiveModeState('30s'),
-      getLiveModeState('1m'),
-      getLiveModeState('3m'),
-      getLiveModeState('5m'),
+      getLiveModeState('30s').catch(() => null),
+      getLiveModeState('1m').catch(() => null),
+      getLiveModeState('3m').catch(() => null),
+      getLiveModeState('5m').catch(() => null),
     ]);
 
     const totalWagered = parseFloat(betStats[0]?.totalWagered || '0');
@@ -155,14 +155,16 @@ adminRouter.get('/dashboard', async (_req, res) => {
         userName: r.userName,
         username: r.username,
       })),
-      liveGames: [live30s, live1m, live3m, live5m].map((g) => ({
-        mode: g.mode,
-        label: g.modeConfig.label,
-        durationSeconds: g.modeConfig.durationSeconds,
-        modePaused: g.modePaused,
-        sequence: g.sequence,
-        currentRound: g.currentRound,
-      })),
+      liveGames: [live30s, live1m, live3m, live5m]
+        .filter((g): g is NonNullable<typeof g> => Boolean(g))
+        .map((g) => ({
+          mode: g.mode,
+          label: g.modeConfig.label,
+          durationSeconds: g.modeConfig.durationSeconds,
+          modePaused: g.modePaused,
+          sequence: g.sequence,
+          currentRound: g.currentRound,
+        })),
       activeRuleset: {
         version: ruleset.version,
         ownerApprovedForProd: ruleset.ownerApprovedForProd,

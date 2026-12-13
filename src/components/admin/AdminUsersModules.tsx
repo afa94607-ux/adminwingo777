@@ -56,6 +56,16 @@ export function AdminDashboardModule({
   const [reportsLoading, setReportsLoading] = useState(false);
   const [reportsError, setReportsError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const reportsInFlightRef = React.useRef(false);
+
+  const formatApiError = (err: any, fallback: string) => {
+    const status = err?.status;
+    if (status === 401) return 'Authentication expired. Please sign in again.';
+    if (status === 403) return 'Permission denied. Administrator access is required.';
+    if (status === 503) return 'Database unavailable. Please retry shortly.';
+    if (status >= 500) return err?.message || 'API request failed due to a server error.';
+    return err?.message || fallback;
+  };
 
   const load = useCallback(async () => {
     const res = await apiFetch('/api/admin/dashboard');
@@ -63,23 +73,38 @@ export function AdminDashboardModule({
   }, []);
 
   const loadReports = useCallback(async () => {
+    if (reportsInFlightRef.current) return;
+    reportsInFlightRef.current = true;
     setReportsLoading(true);
     setReportsError(null);
     try {
-      const [dashRes, plyRes, depRes, wdRes] = await Promise.all([
+      const [dashRes, plyRes, depRes, wdRes] = await Promise.allSettled([
         apiFetch('/api/admin/dashboard'),
         apiFetch('/api/admin/players'),
         apiFetch('/api/admin/finance/deposits?status=all'),
         apiFetch('/api/admin/finance/withdrawals?status=all&method=all'),
       ]);
-      setData(dashRes);
-      setPlayers(plyRes.items || []);
-      setDeposits(depRes.items || []);
-      setWithdrawals(wdRes.items || []);
-      setLastUpdated(new Date());
-    } catch (err: any) {
-      setReportsError(err?.message || 'Unable to load authoritative financial report data.');
+
+      const errors: string[] = [];
+      if (dashRes.status === 'fulfilled') setData(dashRes.value);
+      else errors.push(formatApiError(dashRes.reason, 'Dashboard overview failed to load.'));
+
+      if (plyRes.status === 'fulfilled') setPlayers(plyRes.value?.items || []);
+      else errors.push(formatApiError(plyRes.reason, 'Player list failed to load.'));
+
+      if (depRes.status === 'fulfilled') setDeposits(depRes.value?.items || []);
+      else errors.push(formatApiError(depRes.reason, 'Deposit report failed to load.'));
+
+      if (wdRes.status === 'fulfilled') setWithdrawals(wdRes.value?.items || []);
+      else errors.push(formatApiError(wdRes.reason, 'Withdrawal report failed to load.'));
+
+      if (errors.length > 0) {
+        setReportsError(Array.from(new Set(errors)).join(' '));
+      } else {
+        setLastUpdated(new Date());
+      }
     } finally {
+      reportsInFlightRef.current = false;
       setReportsLoading(false);
     }
   }, []);
