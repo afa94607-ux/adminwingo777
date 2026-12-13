@@ -308,6 +308,16 @@ export async function ensureModeRoundAndSequence(mode: WinGoMode, nowMs: number 
           nextRound = activated || existingCandidate;
           break;
         }
+        if (existingCandidate.mode !== mode) {
+          const [globalMaxRow] = await tx
+            .select({ maxPid: sql<string>`MAX(${gameRounds.periodId})` })
+            .from(gameRounds)
+            .where(sql`length(${gameRounds.periodId}) = ${candidatePeriodId.length}`);
+          if (globalMaxRow?.maxPid && isValidPeriodId(globalMaxRow.maxPid)) {
+            candidatePeriodId = incrementPeriodId(globalMaxRow.maxPid);
+            continue;
+          }
+        }
         candidatePeriodId = incrementPeriodId(candidatePeriodId);
         continue;
       }
