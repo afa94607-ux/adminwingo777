@@ -368,8 +368,13 @@ authRouter.post('/send-otp', otpLimiter, async (req, res) => {
     });
   } catch (err: any) {
     console.error('Send OTP error:', err?.message || 'OTP delivery failed');
+    const rawMsg = String(err?.message || '');
+    const safeMsg =
+      rawMsg.toLowerCase().includes('authorised_ips') || rawMsg.toLowerCase().includes('unrecognised ip')
+        ? 'Email verification service is temporarily unavailable. Please try again shortly.'
+        : rawMsg || 'Unable to send verification code right now.';
     return res.status(502).json({
-      error: err?.message || 'Unable to send verification code right now.',
+      error: safeMsg,
     });
   }
 });
@@ -463,9 +468,7 @@ authRouter.post('/register', authLimiter, async (req, res) => {
   if (!/[A-Za-z]/.test(data.password) || !/[0-9]/.test(data.password)) {
     return res.status(400).json({ error: 'Password must include both letters and numbers.' });
   }
-  if (BLOCKED_JURISDICTIONS.has(data.jurisdictionCode.toUpperCase())) {
-    return res.status(403).json({ error: 'Registration is not permitted from the selected jurisdiction.' });
-  }
+  // All countries and all IPs are permitted to register
 
   const normalizedEmail = data.email?.toLowerCase().trim();
   const normalizedCountryCode = data.countryCode.trim().startsWith('+')
@@ -554,11 +557,7 @@ authRouter.post('/register', authLimiter, async (req, res) => {
     const verifiedOtpId = otpRecord.id;
 
     const otpVerified = verifiedOtpId !== null;
-    const eligible = Boolean(
-      data.ageConfirmed === true &&
-        data.acceptedTerms === true &&
-        !BLOCKED_JURISDICTIONS.has(data.jurisdictionCode.toUpperCase())
-    );
+    const eligible = Boolean(data.ageConfirmed === true && data.acceptedTerms === true);
     const requiresManualApproval = policy.mode === 'manual_admin_approval';
     const nextStatus = requiresManualApproval
       ? 'pending_approval'

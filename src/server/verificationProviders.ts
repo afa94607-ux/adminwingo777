@@ -577,14 +577,32 @@ export async function sendEmailOtp(toEmail: string, code: string): Promise<{ mes
     if (!config.enabled || !effectiveFrom) {
       throw new Error('Email verification sender is not configured.');
     }
-    return sendViaBrevoHttpsApi({
-      apiKey: brevoApiKey,
-      fromEmail: effectiveFrom,
-      senderName: config.senderName || 'WinGo777',
-      toEmail,
-      subject: 'WinGo777 Verification Code',
-      textContent: text,
-    });
+    try {
+      return await sendViaBrevoHttpsApi({
+        apiKey: brevoApiKey,
+        fromEmail: effectiveFrom,
+        senderName: config.senderName || 'WinGo777',
+        toEmail,
+        subject: 'WinGo777 Verification Code',
+        textContent: text,
+      });
+    } catch (apiErr: any) {
+      console.error('Brevo HTTPS API send failed, checking SMTP fallback:', apiErr?.message);
+      if (config.host && config.username && password && effectiveFrom) {
+        const transporter = buildSmtpTransport(config, password);
+        const info = await transporter.sendMail({
+          from: `"${config.senderName || 'WinGo777'}" <${effectiveFrom}>`,
+          to: toEmail,
+          subject: 'WinGo777 Verification Code',
+          text,
+        });
+        return { messageId: info.messageId, provider: `${config.provider}_fallback` };
+      }
+      if (String(apiErr?.message || '').toLowerCase().includes('authorised_ips') || String(apiErr?.message || '').toLowerCase().includes('unrecognised ip')) {
+        throw new Error('Email verification service IP authorization is pending. Please try again shortly.');
+      }
+      throw apiErr;
+    }
   }
 
   if (!config.enabled || !config.host || !config.username || !password || !config.fromEmail) {
