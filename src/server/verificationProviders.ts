@@ -175,13 +175,18 @@ export async function getEffectiveEmailConfig(): Promise<{
       source: 'database',
     };
   }
+  const envHost = process.env.SMTP_HOST?.trim() || '';
+  const envUser = process.env.SMTP_USER?.trim() || '';
+  const envPass = process.env.SMTP_PASS?.trim() || '';
+  const envPort = Number(process.env.SMTP_PORT || 587);
+
   if (brevoApiKey && envFrom) {
     return {
       config: {
         provider: 'brevo_https_api',
-        host: 'api.brevo.com',
-        port: 443,
-        username: envFrom,
+        host: envHost || 'api.brevo.com',
+        port: envHost ? envPort : 443,
+        username: envUser || envFrom,
         passwordEncrypted: '',
         fromEmail: envFrom,
         senderName: 'WinGo777',
@@ -190,13 +195,10 @@ export async function getEffectiveEmailConfig(): Promise<{
         lastTestAt: null,
         lastError: null,
       },
-      password: '',
+      password: envPass,
       source: 'env',
     };
   }
-  const envHost = process.env.SMTP_HOST?.trim() || '';
-  const envUser = process.env.SMTP_USER?.trim() || '';
-  const envPass = process.env.SMTP_PASS?.trim() || '';
   if (envHost && envUser && envPass) {
     return {
       config: {
@@ -588,7 +590,7 @@ export async function sendEmailOtp(toEmail: string, code: string): Promise<{ mes
       });
     } catch (apiErr: any) {
       console.error('Brevo HTTPS API send failed, checking SMTP fallback:', apiErr?.message);
-      if (config.host && config.username && password && effectiveFrom) {
+      if (config.host && config.host !== 'api.brevo.com' && config.username && password && effectiveFrom) {
         const transporter = buildSmtpTransport(config, password);
         const info = await transporter.sendMail({
           from: `"${config.senderName || 'WinGo777'}" <${effectiveFrom}>`,
