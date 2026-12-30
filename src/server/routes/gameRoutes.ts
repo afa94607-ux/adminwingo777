@@ -171,6 +171,12 @@ gameRouter.post(
     }
 
     const data = parsed.data;
+    if (data.mode !== '3m') {
+      return res.status(400).json({
+        error: 'Only WinGo 3 Minutes is available for betting.',
+        code: 'MODE_DISCONTINUED',
+      });
+    }
     const nowMs = Date.now();
 
     try {
