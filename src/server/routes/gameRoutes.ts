@@ -180,16 +180,24 @@ gameRouter.post(
     const nowMs = Date.now();
 
     try {
-      await settleDueRounds(nowMs);
-      const activeRound = await ensureRoundForTime(data.mode, nowMs);
-      const ruleset = await getActiveRuleset();
+      const [roundRows, ruleset, modePaused] = await Promise.all([
+        db
+          .select()
+          .from(gameRounds)
+          .where(and(eq(gameRounds.mode, data.mode), eq(gameRounds.periodId, data.periodId)))
+          .limit(1),
+        getActiveRuleset(),
+        isModePaused(data.mode),
+      ]);
 
-      if (await isModePaused(data.mode)) {
+      if (modePaused) {
         return res.status(409).json({
           error: 'Betting is temporarily paused for this WinGo mode by platform operations.',
           code: 'MODE_PAUSED',
         });
       }
+
+      const activeRound = roundRows[0] || (await ensureRoundForTime(data.mode, nowMs));
 
       // Strictly reject delayed browser requests for older rounds or past server cutoff
       if (activeRound.periodId !== data.periodId) {
@@ -281,9 +289,12 @@ gameRouter.post(
         return { bet: createdBet, wallet, duplicate: false };
       });
 
+      const serverProcessingMs = Date.now() - nowMs;
+      res.setHeader('X-Response-Time', `${serverProcessingMs}ms`);
       return res.status(result.duplicate ? 200 : 201).json({
         message: result.duplicate ? 'Bet already accepted.' : 'Bet placed successfully.',
         duplicate: result.duplicate,
+        serverProcessingMs,
         bet: result.bet,
         wallet: result.wallet,
       });
