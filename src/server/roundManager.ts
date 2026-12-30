@@ -32,8 +32,15 @@ import { applyWalletMutationTx, distributeReferralCommissionsTx } from './ledger
 // Keep pre-committed seeds in process memory keyed by periodId until settlement reveals them.
 // If process restarts before settlement, a deterministic HMAC fallback keyed by server runtime secret is used.
 const pendingSeedStore = new Map<string, string>();
-let activeRulesetCache: { version: string; config: RulesetConfig; ownerApprovedForProd: boolean } | null =
-  null;
+let activeRulesetCache: {
+  id: number;
+  version: string;
+  config: RulesetConfig;
+  ownerApprovedForProd: boolean;
+  fetchedAt: number;
+} | null = null;
+let pausedModesCache: { value: Record<WinGoMode, boolean>; fetchedAt: number } | null = null;
+const METADATA_CACHE_TTL_MS = 5000;
 
 export async function getActiveRuleset(): Promise<{
   id: number;
@@ -41,6 +48,9 @@ export async function getActiveRuleset(): Promise<{
   config: RulesetConfig;
   ownerApprovedForProd: boolean;
 }> {
+  if (activeRulesetCache && Date.now() - activeRulesetCache.fetchedAt < METADATA_CACHE_TTL_MS) {
+    return activeRulesetCache;
+  }
   try {
     const [row] = await db
       .select()
@@ -52,16 +62,13 @@ export async function getActiveRuleset(): Promise<{
     if (row) {
       const cfg = row.configJson as RulesetConfig;
       activeRulesetCache = {
-        version: row.version,
-        config: cfg,
-        ownerApprovedForProd: row.ownerApprovedForProd,
-      };
-      return {
         id: row.id,
         version: row.version,
         config: cfg,
         ownerApprovedForProd: row.ownerApprovedForProd,
+        fetchedAt: Date.now(),
       };
+      return activeRulesetCache;
     }
 
     const [created] = await db
@@ -460,6 +467,9 @@ export async function updateModePeriodSequence(params: {
 }
 
 export async function getPausedModes(): Promise<Record<WinGoMode, boolean>> {
+  if (pausedModesCache && Date.now() - pausedModesCache.fetchedAt < METADATA_CACHE_TTL_MS) {
+    return pausedModesCache.value;
+  }
   const defaults: Record<WinGoMode, boolean> = {
     '30s': false,
     '1m': false,
@@ -474,13 +484,16 @@ export async function getPausedModes(): Promise<Record<WinGoMode, boolean>> {
       .limit(1);
     if (row && row.valueJson && typeof row.valueJson === 'object') {
       const val = row.valueJson as Partial<Record<WinGoMode, boolean>>;
-      return {
+      const resolved = {
         '30s': Boolean(val['30s']),
         '1m': Boolean(val['1m']),
         '3m': Boolean(val['3m']),
         '5m': Boolean(val['5m']),
       };
+      pausedModesCache = { value: resolved, fetchedAt: Date.now() };
+      return resolved;
     }
+    pausedModesCache = { value: defaults, fetchedAt: Date.now() };
     return defaults;
   } catch {
     return defaults;
