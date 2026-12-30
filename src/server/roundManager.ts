@@ -247,11 +247,20 @@ export async function ensureModeRoundAndSequence(mode: WinGoMode, nowMs: number 
     }
 
     // Advance sequentially by exact +1 for this mode ONLY
+    const DISJOINT_MODE_START: Record<WinGoMode, string> = {
+      '30s': '20261230010000001',
+      '1m': '20261230020000001',
+      '3m': '20261230030000001',
+      '5m': '20261230040000001',
+    };
+
     let candidatePeriodId = seq.nextPeriodId || incrementPeriodId(seq.currentPeriodId);
     const [maxModeRow] = await tx
-      .select({ maxPid: sql<string>`MAX(${gameRounds.periodId})` })
+      .select({ maxPid: gameRounds.periodId })
       .from(gameRounds)
-      .where(eq(gameRounds.mode, mode));
+      .where(eq(gameRounds.mode, mode))
+      .orderBy(sql`length(${gameRounds.periodId}) DESC`, desc(gameRounds.periodId))
+      .limit(1);
     if (
       maxModeRow?.maxPid &&
       isValidPeriodId(maxModeRow.maxPid) &&
@@ -309,12 +318,9 @@ export async function ensureModeRoundAndSequence(mode: WinGoMode, nowMs: number 
           break;
         }
         if (existingCandidate.mode !== mode) {
-          const [globalMaxRow] = await tx
-            .select({ maxPid: sql<string>`MAX(${gameRounds.periodId})` })
-            .from(gameRounds)
-            .where(sql`length(${gameRounds.periodId}) = ${candidatePeriodId.length}`);
-          if (globalMaxRow?.maxPid && isValidPeriodId(globalMaxRow.maxPid)) {
-            candidatePeriodId = incrementPeriodId(globalMaxRow.maxPid);
+          const modeFallbackStart = DISJOINT_MODE_START[mode];
+          if (BigInt(candidatePeriodId) < BigInt(modeFallbackStart)) {
+            candidatePeriodId = modeFallbackStart;
             continue;
           }
         }
