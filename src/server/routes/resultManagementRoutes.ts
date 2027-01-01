@@ -449,8 +449,9 @@ resultManagementRouter.post(
   requireAdmin(['super_admin', 'admin']),
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
-      mode: z.enum(['30s', '1m', '3m', '5m']),
+      mode: z.enum(['3m']),
       periodId: z.string().trim().min(8).max(32),
+      winningNumber: z.number().int().min(0).max(9).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -461,6 +462,7 @@ resultManagementRouter.post(
       const round = await preCommitUpcomingRound({
         mode: parsed.data.mode,
         periodId: parsed.data.periodId,
+        winningNumber: parsed.data.winningNumber,
         adminUserId: req.authUser!.id,
         adminEmail: req.authUser!.email || req.authUser!.username || null,
         ipAddress: getClientIp(req),
@@ -469,10 +471,17 @@ resultManagementRouter.post(
       await recordAuditLog({
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email || req.authUser!.username,
-        action: 'admin.upcoming_round_committed',
+        action:
+          typeof parsed.data.winningNumber === 'number'
+            ? 'admin.upcoming_round_result_configured'
+            : 'admin.upcoming_round_committed',
         entityType: 'game_round',
         entityId: round.periodId,
-        details: { mode: round.mode, serverSeedHash: round.serverSeedHash },
+        details: {
+          mode: round.mode,
+          winningNumber: parsed.data.winningNumber ?? null,
+          serverSeedHash: round.serverSeedHash,
+        },
         ipAddress: getClientIp(req) || undefined,
       });
 

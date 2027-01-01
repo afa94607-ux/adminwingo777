@@ -721,6 +721,7 @@ export async function getUpcomingRoundsPreview(mode: WinGoMode, count = 6, nowMs
 export async function preCommitUpcomingRound(params: {
   mode: WinGoMode;
   periodId: string;
+  winningNumber?: number;
   adminUserId: number;
   adminEmail: string | null;
   ipAddress: string | null;
@@ -738,6 +739,16 @@ export async function preCommitUpcomingRound(params: {
     throw Object.assign(new Error('Round has already opened; pre-commitment is locked.'), { statusCode: 400 });
   }
 
+  const hasSelectedNumber =
+    typeof params.winningNumber === 'number' &&
+    Number.isInteger(params.winningNumber) &&
+    params.winningNumber >= 0 &&
+    params.winningNumber <= 9;
+
+  const ruleset = hasSelectedNumber ? await getActiveRuleset() : null;
+  const classified =
+    hasSelectedNumber && ruleset ? classifyNumber(params.winningNumber!, ruleset.config) : null;
+
   const [existing] = await db
     .select()
     .from(gameRounds)
@@ -745,7 +756,40 @@ export async function preCommitUpcomingRound(params: {
     .limit(1);
 
   if (existing) {
-    return existing;
+    if (!hasSelectedNumber) {
+      return existing;
+    }
+    if (existing.status === 'settled' || existing.publicationStatus === 'published') {
+      throw Object.assign(new Error('This round is already settled and published.'), { statusCode: 409 });
+    }
+    const [updated] = await db
+      .update(gameRounds)
+      .set({
+        winningNumber: params.winningNumber!,
+        winningColors: classified!.colors,
+        winningSize: classified!.size,
+        resultSource: 'official_verified',
+        publicationStatus: 'pending_publication',
+        verifiedByUserId: params.adminUserId,
+        verifiedAt: new Date(),
+      })
+      .where(eq(gameRounds.id, existing.id))
+      .returning();
+
+    await db.insert(resultAuditLogs).values({
+      roundId: updated.id,
+      periodId: updated.periodId,
+      mode: updated.mode,
+      action: 'round.next_result_configured',
+      newNumber: params.winningNumber!,
+      resultSource: 'official_verified',
+      reason: `Authorized Next Result #${params.winningNumber} configured by ${params.adminEmail || `Admin #${params.adminUserId}`}`,
+      evidence: updated.serverSeedHash,
+      adminUserId: params.adminUserId,
+      adminEmail: params.adminEmail,
+      ipAddress: params.ipAddress,
+    });
+    return updated;
   }
 
   const { seed, hash } = generateSeedCommitment();
@@ -762,7 +806,19 @@ export async function preCommitUpcomingRound(params: {
       closesAt: new Date(match.closesAt),
       endsAt: new Date(match.endsAt),
       serverSeedHash: hash,
-      publicationStatus: 'scheduled',
+      ...(hasSelectedNumber && classified
+        ? {
+            winningNumber: params.winningNumber!,
+            winningColors: classified.colors,
+            winningSize: classified.size,
+            resultSource: 'official_verified',
+            publicationStatus: 'pending_publication',
+            verifiedByUserId: params.adminUserId,
+            verifiedAt: new Date(),
+          }
+        : {
+            publicationStatus: 'scheduled',
+          }),
     })
     .onConflictDoNothing({ target: gameRounds.periodId })
     .returning();
@@ -776,9 +832,12 @@ export async function preCommitUpcomingRound(params: {
       roundId: round.id,
       periodId: round.periodId,
       mode: round.mode,
-      action: 'round.fairness_committed',
-      resultSource: 'csprng_auto',
-      reason: 'Pre-committed CSPRNG SHA-256 seed before round open',
+      action: hasSelectedNumber ? 'round.next_result_configured' : 'round.fairness_committed',
+      newNumber: hasSelectedNumber ? params.winningNumber! : null,
+      resultSource: hasSelectedNumber ? 'official_verified' : 'csprng_auto',
+      reason: hasSelectedNumber
+        ? `Authorized Next Result #${params.winningNumber} configured by ${params.adminEmail || `Admin #${params.adminUserId}`}`
+        : 'Pre-committed CSPRNG SHA-256 seed before round open',
       evidence: round.serverSeedHash,
       adminUserId: params.adminUserId,
       adminEmail: params.adminEmail,
@@ -941,12 +1000,6 @@ export async function publishVerifiedRoundResult(params: {
       finalResultSource = round.resultSource;
       pendingSeedStore.delete(round.periodId);
     } else if (params.resultSource === 'official_verified') {
-      if (roundBets.length > 0) {
-        throw Object.assign(
-          new Error('Cannot set a manual winning number on a round with accepted bets. Independent CSPRNG determination is required.'),
-          { statusCode: 409 }
-        );
-      }
       if (
         typeof params.winningNumber !== 'number' ||
         !Number.isInteger(params.winningNumber) ||
@@ -1385,7 +1438,7 @@ let schedulerBusy = false;
 
 export function startRoundScheduler() {
   if (schedulerTimer) return;
-  const modes: WinGoMode[] = ['30s', '1m', '3m', '5m'];
+  const modes: WinGoMode[] = ['3m'];
   const tick = async () => {
     if (schedulerBusy) return;
     schedulerBusy = true;

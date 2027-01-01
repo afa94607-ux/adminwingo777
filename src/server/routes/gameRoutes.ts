@@ -41,8 +41,8 @@ const placeBetSchema = z.object({
 
 gameRouter.get('/state/:mode', async (req, res) => {
   const mode = req.params.mode as WinGoMode;
-  if (!WINGO_MODES[mode]) {
-    return res.status(400).json({ error: 'Invalid WinGo mode. Expected 30s, 1m, 3m, or 5m.' });
+  if (mode !== '3m') {
+    return res.status(400).json({ error: 'Only WinGo 3 Minutes (3m) is active.' });
   }
 
   try {

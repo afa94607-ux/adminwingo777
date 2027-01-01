@@ -451,7 +451,7 @@ export function AdminRoundsModule({
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
   const [items, setItems] = useState<any[]>([]);
-  const [mode, setMode] = useState('all');
+  const [mode, setMode] = useState('3m');
   const [status, setStatus] = useState('all');
 
   const load = useCallback(async () => {
@@ -470,13 +470,9 @@ export function AdminRoundsModule({
           <select
             value={mode}
             onChange={(e) => setMode(e.target.value)}
-            className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200"
+            className="h-9 px-3 rounded-lg bg-slate-50 border border-slate-200 font-semibold text-slate-800"
           >
-            <option value="all">Mode: {at(adminLang, 'all')}</option>
-            <option value="30s">WinGo 30s</option>
-            <option value="1m">WinGo 1 Min</option>
-            <option value="3m">WinGo 3 Min</option>
-            <option value="5m">WinGo 5 Min</option>
+            <option value="3m">Game: WinGo 3 Minutes</option>
           </select>
           <select
             value={status}
@@ -764,7 +760,7 @@ export function AdminBetsModule({
   onNotify: (msg: string, isError?: boolean) => void;
 }) {
   const [items, setItems] = useState<any[]>([]);
-  const [mode, setMode] = useState('all');
+  const [mode, setMode] = useState('3m');
   const [status, setStatus] = useState('all');
   const [search, setSearch] = useState('');
 

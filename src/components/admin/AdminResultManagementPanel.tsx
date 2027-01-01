@@ -197,14 +197,15 @@ export function AdminResultManagementPanel({
           body: JSON.stringify({
             mode: gameMode,
             periodId: nextRound.periodId,
+            winningNumber: selectedNumber,
           }),
         });
         onNotify(
-          `Prepared Next Result #${nextRound.periodId} (${MODE_LABELS[gameMode]}) with cryptographic commitment.`
+          `Saved Next Result #${selectedNumber} for ${MODE_LABELS[gameMode]} period #${nextRound.periodId}. It will publish automatically when that round finishes.`
         );
         await Promise.all([loadGameSection(), loadHistorySection()]);
       } catch (err: any) {
-        onNotify(err?.message || 'Unable to prepare next result.', true);
+        onNotify(err?.message || 'Unable to save next result.', true);
       } finally {
         setSavingResult(false);
       }
@@ -233,24 +234,12 @@ export function AdminResultManagementPanel({
 
     setSavingResult(true);
     try {
-      const currentExposure = Array.isArray(gameData?.currentExposure) ? gameData.currentExposure : [];
-      const totalAcceptedBets = currentExposure.reduce(
-        (sum: number, row: any) => sum + Number(row?.betCount || 0),
-        0
-      );
-
-      const useOfficialSelected = totalAcceptedBets === 0;
-      const payload = useOfficialSelected
-        ? {
-            resultSource: 'official_verified' as const,
-            winningNumber: selectedNumber,
-            reason: `Official verified result for ${MODE_LABELS[gameMode]} period ${cur.periodId}`,
-            evidence: `admin-official-${gameMode}-${cur.periodId}`,
-          }
-        : {
-            resultSource: 'csprng_auto' as const,
-            reason: `Independently verified CSPRNG result for ${MODE_LABELS[gameMode]} period ${cur.periodId} (${totalAcceptedBets} active bets)`,
-          };
+      const payload = {
+        resultSource: 'official_verified' as const,
+        winningNumber: selectedNumber,
+        reason: `Official verified result for ${MODE_LABELS[gameMode]} period ${cur.periodId}`,
+        evidence: `admin-official-${gameMode}-${cur.periodId}`,
+      };
 
       const res = await apiFetch<{ round: any }>(`/api/admin/result-management/rounds/${cur.id}/publish`, {
         method: 'POST',
@@ -264,9 +253,7 @@ export function AdminResultManagementPanel({
       onNotify(
         isPendingPub
           ? `Saved official result #${publishedNum} for ${MODE_LABELS[gameMode]} period #${cur.periodId} as PENDING_PUBLICATION. It will publish automatically when the countdown finishes.`
-          : useOfficialSelected
-            ? `Published official result #${publishedNum} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
-            : `Round has ${totalAcceptedBets} accepted bet(s) — published independently verified CSPRNG result #${publishedNum} for #${cur.periodId}.`
+          : `Published official result #${publishedNum} for ${MODE_LABELS[gameMode]} period #${cur.periodId}.`
       );
       await Promise.all([loadGameSection(), loadHistorySection()]);
     } catch (err: any) {
