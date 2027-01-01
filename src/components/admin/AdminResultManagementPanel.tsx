@@ -44,9 +44,9 @@ function classifyDisplay(num: number | null) {
   if (num === null || num === undefined) return { colors: '-', size: '-', parity: '-' };
   const colors =
     num === 0
-      ? 'Red + Violet'
+      ? 'Violet (Red Split)'
       : num === 5
-        ? 'Green + Violet'
+        ? 'Violet (Green Split)'
         : num % 2 === 1
           ? 'Green'
           : 'Red';
@@ -72,19 +72,19 @@ export function AdminResultManagementPanel({
 }) {
   const canMutate = currentUserRole === 'super_admin' || currentUserRole === 'admin';
 
-  // Active game for Section 1 & Section 2
-  const [gameMode, setGameMode] = useState<WinGoMode>('1m');
+  // Active game for Section 1 & Section 2 (default WinGo 3 Minutes)
+  const [gameMode, setGameMode] = useState<WinGoMode>('3m');
   const [gameData, setGameData] = useState<any>(null);
   const [clockAnchor, setClockAnchor] = useState<ServerClockAnchor | null>(null);
   const [perfTickMs, setPerfTickMs] = useState(() => performance.now());
 
-  // Section 1: Simple Result Control (1-9, Current/Next Result, Save Result)
+  // Section 1: Simple Result Control (0-9, Current/Next Result, Save Result)
   const [selectedNumber, setSelectedNumber] = useState<number>(1);
   const [roundTarget, setRoundTarget] = useState<'current' | 'next'>('current');
   const [savingResult, setSavingResult] = useState(false);
 
-  // Section 3: Official Results History (independent 4 game tabs, search, pagination, audit history)
-  const [historyMode, setHistoryMode] = useState<WinGoMode>('1m');
+  // Section 3: Official Results History (default WinGo 3 Minutes, independent 4 game tabs, search, pagination, audit history)
+  const [historyMode, setHistoryMode] = useState<WinGoMode>('3m');
   const [historyView, setHistoryView] = useState<'results' | 'audit'>('results');
   const [historySearch, setHistorySearch] = useState('');
   const [historyPage, setHistoryPage] = useState(1);
@@ -417,9 +417,9 @@ export function AdminResultManagementPanel({
           </div>
         </div>
 
-        {/* 9 Large Number Cards (1–9) — Always clickable */}
-        <div className="grid grid-cols-3 sm:grid-cols-9 gap-2.5">
-          {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => {
+        {/* 10 Large Number Cards (0–9) — Always clickable */}
+        <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+          {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => {
             const meta = classifyDisplay(n);
             const isSelected = selectedNumber === n;
             return (
