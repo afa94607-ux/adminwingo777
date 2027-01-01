@@ -56,7 +56,7 @@ gameRouter.get('/state/:mode', async (req, res) => {
 });
 
 gameRouter.get('/history', async (req, res) => {
-  const mode = (req.query.mode as WinGoMode) || '30s';
+  const mode = (req.query.mode as WinGoMode) || '3m';
   if (!WINGO_MODES[mode]) {
     return res.status(400).json({ error: 'Invalid WinGo mode.' });
   }

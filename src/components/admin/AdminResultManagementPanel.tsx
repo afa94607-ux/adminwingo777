@@ -517,11 +517,16 @@ export function AdminResultManagementPanel({
       </section>
 
       {/* ================================================================= */}
-      {/* SECTION 2: SELECT WINGO GAME                                      */}
+      {/* SECTION 2: ACTIVE GAME — WINGO 3 MINUTES                          */}
       {/* ================================================================= */}
       <section className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-display font-bold text-slate-900">Select WinGo Game</h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-sm font-display font-bold text-slate-900">Active Game: WinGo 3 Minutes</h2>
+            <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white text-[11px] font-bold">
+              WinGo 3 Minutes
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => loadGameSection()}
@@ -530,28 +535,6 @@ export function AdminResultManagementPanel({
             <RefreshCw className="w-3.5 h-3.5" />
             {at(adminLang, 'refresh')}
           </button>
-        </div>
-
-        {/* Four Clear Game Tabs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          {MODES.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => {
-                setGameMode(m.id);
-                setHistoryMode(m.id);
-                setHistoryPage(1);
-              }}
-              className={`px-4 py-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                gameMode === m.id
-                  ? 'bg-gradient-to-r from-[#D92D20] to-[#F97316] text-white border-transparent shadow-sm'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
         </div>
 
         {/* Compact Single-Row Round Status Strip (no duplicate dashboard cards) */}
@@ -687,25 +670,11 @@ export function AdminResultManagementPanel({
             </div>
           </div>
 
-          {/* Four Separate History Tabs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  setHistoryMode(m.id);
-                  setHistoryPage(1);
-                }}
-                className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                  historyMode === m.id
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold">
+              WinGo 3 Minutes
+            </span>
+            <span>Showing official WinGo 3 Minutes results and audit logs.</span>
           </div>
         </div>
 

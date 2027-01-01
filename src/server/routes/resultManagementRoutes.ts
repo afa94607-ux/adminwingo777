@@ -39,7 +39,7 @@ function getClientIp(req: AuthenticatedRequest): string | null {
 }
 
 resultManagementRouter.get('/overview', async (req, res) => {
-  const modeParam = String(req.query.mode || '1m') as WinGoMode;
+  const modeParam = String(req.query.mode || '3m') as WinGoMode;
   const safeMode: WinGoMode = WINGO_MODES[modeParam] ? modeParam : '1m';
   const search = String(req.query.search || '').trim();
   const from = String(req.query.from || '').trim();
@@ -136,7 +136,7 @@ resultManagementRouter.get('/overview', async (req, res) => {
 
 resultManagementRouter.get('/rounds/lookup', async (req, res) => {
   const rawPeriodId = String(req.query.periodId || '').trim().slice(0, 32);
-  const modeParam = String(req.query.mode || '1m') as WinGoMode;
+  const modeParam = String(req.query.mode || '3m') as WinGoMode;
   const safeMode: WinGoMode = WINGO_MODES[modeParam] ? modeParam : '1m';
   if (!rawPeriodId) {
     return res.json({ matches: [] });
@@ -541,7 +541,7 @@ resultManagementRouter.put(
 // DEMO / NONCASH NEXT RESULT SETUP (ISOLATED FROM REAL-MONEY ROUNDS/WALLETS)
 // =========================================================================
 resultManagementRouter.get('/demo-results', async (req, res) => {
-  const modeParam = String(req.query.mode || '1m') as WinGoMode;
+  const modeParam = String(req.query.mode || '3m') as WinGoMode;
   const safeMode: WinGoMode = WINGO_MODES[modeParam] ? modeParam : '1m';
   const now = new Date();
 
