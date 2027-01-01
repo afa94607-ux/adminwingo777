@@ -1263,37 +1263,41 @@ export async function correctPublishedRoundResult(params: {
   });
 }
 
-let isTickRunning = false;
+let activeTickPromise: Promise<void> | null = null;
 
 export async function settleDueRounds(nowMs: number = Date.now()) {
-  if (isTickRunning) return;
-  isTickRunning = true;
-  try {
-    const due = await db
-      .select({ id: gameRounds.id })
-      .from(gameRounds)
-      .where(and(ne(gameRounds.status, 'settled'), lte(gameRounds.endsAt, new Date(nowMs))))
-      .limit(20);
-
-    for (const r of due) {
-      try {
-        await settleRoundById(r.id);
-      } catch (roundErr: any) {
-        console.error(`Round settlement/verification error for round #${r.id}:`, roundErr);
-        await db
-          .update(gameRounds)
-          .set({
-            processingError: String(roundErr?.message || 'Automatic verification/settlement retry pending').slice(0, 240),
-          })
-          .where(eq(gameRounds.id, r.id))
-          .catch(() => {});
-      }
-    }
-  } catch (error) {
-    console.error('Round settlement sweep error:', error);
-  } finally {
-    isTickRunning = false;
+  if (activeTickPromise) {
+    return activeTickPromise;
   }
+  activeTickPromise = (async () => {
+    try {
+      const due = await db
+        .select({ id: gameRounds.id })
+        .from(gameRounds)
+        .where(and(ne(gameRounds.status, 'settled'), lte(gameRounds.endsAt, new Date(nowMs))))
+        .limit(20);
+
+      for (const r of due) {
+        try {
+          await settleRoundById(r.id);
+        } catch (roundErr: any) {
+          console.error(`Round settlement/verification error for round #${r.id}:`, roundErr);
+          await db
+            .update(gameRounds)
+            .set({
+              processingError: String(roundErr?.message || 'Automatic verification/settlement retry pending').slice(0, 240),
+            })
+            .where(eq(gameRounds.id, r.id))
+            .catch(() => {});
+        }
+      }
+    } catch (error) {
+      console.error('Round settlement sweep error:', error);
+    } finally {
+      activeTickPromise = null;
+    }
+  })();
+  return activeTickPromise;
 }
 
 export async function getLiveModeState(mode: WinGoMode) {
