@@ -21,6 +21,7 @@ import {
   getActiveRuleset,
   getLiveModeState,
   getPausedModes,
+  invalidatePausedModesCache,
   invalidateRulesetCache,
   settleDueRounds,
   updateModePeriodSequence,
@@ -696,7 +697,7 @@ adminRouter.get('/games/overview', async (_req, res) => {
       getPausedModes(),
     ]);
 
-    const modes: WinGoMode[] = ['30s', '1m', '3m', '5m'];
+    const modes: WinGoMode[] = ['3m'];
     const liveModes = await Promise.all(modes.map((m) => getLiveModeState(m)));
 
     return res.json({
@@ -723,7 +724,7 @@ adminRouter.patch(
   requireAdmin(['super_admin', 'admin']),
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
-      mode: z.enum(['30s', '1m', '3m', '5m']),
+      mode: z.enum(['3m']),
       startingPeriodId: z.string().trim().regex(/^\d{8,32}$/, 'Starting period ID must be 8-32 digits.'),
       nextPeriodId: z
         .string()
@@ -901,7 +902,7 @@ adminRouter.patch(
   requireAdmin(['super_admin', 'admin']),
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
-      mode: z.enum(['30s', '1m', '3m', '5m']),
+      mode: z.enum(['3m']),
       paused: z.boolean(),
     });
     const parsed = schema.safeParse(req.body);
@@ -922,6 +923,7 @@ adminRouter.patch(
           target: platformSettings.key,
           set: { valueJson: next, updatedByUserId: req.authUser!.id, updatedAt: new Date() },
         });
+      invalidatePausedModesCache();
 
       await recordAuditLog({
         actorUserId: req.authUser!.id,

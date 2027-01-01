@@ -151,9 +151,9 @@ export function AdminGamesModule({
 
   return (
     <div className="space-y-5">
-      {/* Live Modes Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {(overview?.liveModes || []).map((m: any) => (
+      {/* Live Active Game Card (WinGo 3 Minutes Only) */}
+      <div className="grid grid-cols-1 max-w-lg gap-4">
+        {(overview?.liveModes || []).filter((m: any) => m.mode === '3m').map((m: any) => (
           <div
             key={m.mode}
             className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-col justify-between gap-3"

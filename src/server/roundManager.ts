@@ -115,6 +115,11 @@ export function invalidateRulesetCache() {
 }
 
 export async function ensureModeRoundAndSequence(mode: WinGoMode, nowMs: number = Date.now()) {
+  if (mode !== '3m') {
+    throw Object.assign(new Error('Only WinGo 3 Minutes (3m) is active for new round creation.'), {
+      statusCode: 400,
+    });
+  }
   const ruleset = await getActiveRuleset();
   const cfg = WINGO_MODES[mode];
   const durationMs = cfg.durationSeconds * 1000;
@@ -464,6 +469,10 @@ export async function updateModePeriodSequence(params: {
 
     return updated;
   });
+}
+
+export function invalidatePausedModesCache() {
+  pausedModesCache = null;
 }
 
 export async function getPausedModes(): Promise<Record<WinGoMode, boolean>> {
