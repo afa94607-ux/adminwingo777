@@ -528,14 +528,34 @@ walletRouter.post(
 
 walletRouter.get('/deposits', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const items = await db
+    const rows = await db
       .select()
       .from(depositRequests)
       .where(eq(depositRequests.userId, req.authUser!.id))
       .orderBy(desc(depositRequests.createdAt))
       .limit(50);
 
-    return res.json({ items });
+    return res.json({
+      items: rows.map((d) => ({
+        id: d.id,
+        orderRef: d.orderRef,
+        channelCode: d.channelCode,
+        channelLabel: d.channelLabel,
+        currency: d.currency,
+        amount: d.amount,
+        bonusAmount: d.bonusAmount,
+        utrReference: d.utrReference,
+        status: d.status,
+        rejectionReason: d.status === 'rejected' ? d.reviewNote : null,
+        rejectedAt:
+          d.status === 'rejected'
+            ? ((d.instructionsSnapshotJson as Record<string, unknown> | null)?.rejectedAt as string | undefined) || null
+            : null,
+        expiresAt: d.expiresAt,
+        completedAt: d.completedAt,
+        createdAt: d.createdAt,
+      })),
+    });
   } catch (error) {
     console.error('Get deposits error:', error);
     return res.status(500).json({ error: 'Unable to load deposit history.' });

@@ -212,6 +212,7 @@ adminFinanceSystemRouter.get(
         .select({
           deposit: depositRequests,
           userName: users.displayName,
+          userUsername: users.username,
           userEmail: users.email,
           userPhone: users.phone,
         })
@@ -225,8 +226,12 @@ adminFinanceSystemRouter.get(
         items: rows.map((r) => ({
           ...r.deposit,
           userName: r.userName,
+          userUsername: r.userUsername,
           userEmail: r.userEmail,
           userPhone: r.userPhone,
+          rejectionReason: r.deposit.status === 'rejected' ? r.deposit.reviewNote : null,
+          rejectedAt:
+            (r.deposit.instructionsSnapshotJson as Record<string, unknown> | null)?.rejectedAt || null,
         })),
       });
     } catch (error) {
@@ -243,11 +248,22 @@ adminFinanceSystemRouter.post(
     const depositId = parseInt(req.params.id, 10);
     const schema = z.object({
       action: z.enum(['approve', 'reject', 'refund']),
-      note: z.string().trim().max(240).optional(),
+      reason: z.string().trim().max(500).optional(),
+      note: z.string().trim().max(500).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!Number.isInteger(depositId) || !parsed.success) {
       return res.status(400).json({ error: 'Invalid deposit review request.' });
+    }
+
+    const rawReason = (parsed.data.reason ?? parsed.data.note ?? '')
+      .replace(/[<>]/g, '')
+      .trim();
+
+    if (parsed.data.action === 'reject' && rawReason.length < 5) {
+      return res.status(400).json({
+        error: 'Rejection reason is required (at least 5 characters).',
+      });
     }
 
     try {
@@ -292,12 +308,20 @@ adminFinanceSystemRouter.post(
 
         if (parsed.data.action === 'reject') {
           if (dep.status !== 'pending' && dep.status !== 'awaiting_verification') throw new Error('INVALID_STATE');
+          const snapshot =
+            dep.instructionsSnapshotJson && typeof dep.instructionsSnapshotJson === 'object'
+              ? (dep.instructionsSnapshotJson as Record<string, unknown>)
+              : {};
           const [updated] = await tx
             .update(depositRequests)
             .set({
               status: 'rejected',
               reviewedByUserId: req.authUser!.id,
-              reviewNote: parsed.data.note || 'Payment could not be verified',
+              reviewNote: rawReason,
+              instructionsSnapshotJson: {
+                ...snapshot,
+                rejectedAt: new Date().toISOString(),
+              },
             })
             .where(eq(depositRequests.id, dep.id))
             .returning();
@@ -333,7 +357,11 @@ adminFinanceSystemRouter.post(
         action: `admin.deposit_${parsed.data.action}`,
         entityType: 'deposit_request',
         entityId: result.orderRef,
-        details: { note: parsed.data.note, amount: result.amount },
+        details: {
+          note: parsed.data.action === 'reject' ? rawReason : parsed.data.note || null,
+          reason: parsed.data.action === 'reject' ? rawReason : null,
+          amount: result.amount,
+        },
         ipAddress: req.ip,
       });
 

@@ -344,6 +344,10 @@ export function AdminDepositsModule({
 }) {
   const [items, setItems] = useState<any[]>([]);
   const [status, setStatus] = useState('all');
+  const [rejectTarget, setRejectTarget] = useState<any>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState<string | null>(null);
+  const [submittingReject, setSubmittingReject] = useState(false);
 
   const load = useCallback(async () => {
     const res = await apiFetch(`/api/admin/finance/deposits?status=${status}`);
@@ -354,7 +358,7 @@ export function AdminDepositsModule({
     load().catch((e) => onNotify(e?.message || 'Unable to load deposits', true));
   }, [load, onNotify]);
 
-  const handleReview = async (id: number, action: 'approve' | 'reject' | 'refund') => {
+  const handleReview = async (id: number, action: 'approve' | 'refund') => {
     try {
       await apiFetch(`/api/admin/finance/deposits/${id}/review`, {
         method: 'POST',
@@ -364,6 +368,38 @@ export function AdminDepositsModule({
       await load();
     } catch (err: any) {
       onNotify(err?.message || 'Deposit review failed', true);
+    }
+  };
+
+  const openRejectModal = (deposit: any) => {
+    setRejectTarget(deposit);
+    setRejectReason('');
+    setRejectError(null);
+  };
+
+  const handleConfirmReject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget || submittingReject) return;
+    const trimmed = rejectReason.trim();
+    if (trimmed.length < 5) {
+      setRejectError('Please enter a clear rejection reason (at least 5 characters).');
+      return;
+    }
+    setSubmittingReject(true);
+    setRejectError(null);
+    try {
+      await apiFetch(`/api/admin/finance/deposits/${rejectTarget.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject', reason: trimmed }),
+      });
+      onNotify(`Deposit ${rejectTarget.orderRef} rejected with reason.`);
+      setRejectTarget(null);
+      setRejectReason('');
+      await load();
+    } catch (err: any) {
+      setRejectError(err?.message || 'Unable to reject deposit.');
+    } finally {
+      setSubmittingReject(false);
     }
   };
 
@@ -451,6 +487,11 @@ export function AdminDepositsModule({
                       >
                         {d.status}
                       </span>
+                      {d.status === 'rejected' && (d.rejectionReason || d.reviewNote) && (
+                        <div className="mt-1 text-[11px] text-red-700 max-w-[240px] break-words">
+                          Reason: {d.rejectionReason || d.reviewNote}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right space-x-1">
                       {canAct && (d.status === 'pending' || d.status === 'awaiting_verification') && (
@@ -464,7 +505,7 @@ export function AdminDepositsModule({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleReview(d.id, 'reject')}
+                            onClick={() => openRejectModal(d)}
                             className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold inline-flex items-center gap-1"
                           >
                             <XCircle className="w-3.5 h-3.5" /> {at(adminLang, 'reject')}
@@ -488,6 +529,98 @@ export function AdminDepositsModule({
           </table>
         </div>
       </div>
+
+      {rejectTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !submittingReject && setRejectTarget(null)}
+        >
+          <form
+            onSubmit={handleConfirmReject}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-3xl p-5 shadow-xl space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-display font-bold text-base text-slate-900">Reject Deposit Request</h3>
+              <button
+                type="button"
+                disabled={submittingReject}
+                onClick={() => setRejectTarget(null)}
+                className="p-1 text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Player Username</span>
+                <span className="font-bold text-slate-900">
+                  {rejectTarget.userUsername || rejectTarget.userName || `#${rejectTarget.userId}`}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Deposit Order Reference</span>
+                <span className="font-mono-num font-bold text-slate-900">{rejectTarget.orderRef}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Deposit Amount</span>
+                <span className="font-mono-num font-bold text-slate-900">
+                  {formatCurrency(rejectTarget.amount, rejectTarget.currency || 'USD', adminLang)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Payment Channel</span>
+                <span className="font-semibold text-slate-800">{rejectTarget.channelLabel}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">UTR / Transaction Reference</span>
+                <span className="font-mono text-slate-700 truncate max-w-[200px]">
+                  {rejectTarget.utrReference || 'Not submitted'}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block font-semibold text-slate-800">
+                Reason for Rejection <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={rejectReason}
+                onChange={(e) => {
+                  setRejectReason(e.target.value);
+                  if (rejectError) setRejectError(null);
+                }}
+                placeholder="Please explain why this deposit request is being rejected..."
+                className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-[#D92D20]"
+              />
+              {rejectError && (
+                <div className="text-[11px] font-semibold text-red-600">{rejectError}</div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={submittingReject}
+                onClick={() => setRejectTarget(null)}
+                className="h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submittingReject}
+                className="h-10 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold disabled:opacity-50"
+              >
+                {submittingReject ? 'Rejecting...' : 'Confirm Rejection'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
         </>
       )}
     </div>
