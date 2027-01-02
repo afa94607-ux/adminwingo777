@@ -26,6 +26,7 @@ import {
   settleDueRounds,
   updateModePeriodSequence,
 } from '../roundManager.ts';
+import { getCustomerSummaryStats } from '../customerStats.ts';
 import { WINGO_MODES, type WinGoMode } from '../rules.ts';
 import { generateInviteCode, hashPassword } from '../crypto.ts';
 import { requireAdmin, requireAuth, sanitizeUserProfile, type AuthenticatedRequest } from '../auth.ts';
@@ -56,20 +57,9 @@ adminRouter.get('/dashboard', async (_req, res) => {
       depCompleted,
       wdCompleted,
       recentTransactions,
-      live30s,
-      live1m,
       live3m,
-      live5m,
     ] = await Promise.all([
-      db
-        .select({
-          totalPlayers: sql<number>`count(*)::int`,
-          activePlayers: sql<number>`count(*) filter (where ${users.status} = 'active')::int`,
-          suspendedPlayers: sql<number>`count(*) filter (where ${users.status} = 'suspended')::int`,
-          vipMembers: sql<number>`count(*) filter (where ${users.vipLevel} > 0)::int`,
-        })
-        .from(users)
-        .where(sql`${users.role} IN ('player', 'agent')`),
+      getCustomerSummaryStats(),
       db
         .select({ count: sql<number>`count(*)::int` })
         .from(users)
@@ -121,10 +111,7 @@ adminRouter.get('/dashboard', async (_req, res) => {
         .leftJoin(users, eq(ledgerTransactions.userId, users.id))
         .orderBy(desc(ledgerTransactions.createdAt))
         .limit(12),
-      getLiveModeState('30s').catch(() => null),
-      getLiveModeState('1m').catch(() => null),
       getLiveModeState('3m').catch(() => null),
-      getLiveModeState('5m').catch(() => null),
     ]);
 
     const totalWagered = parseFloat(betStats[0]?.totalWagered || '0');
@@ -134,11 +121,11 @@ adminRouter.get('/dashboard', async (_req, res) => {
 
     return res.json({
       kpis: {
-        totalPlayers: playerStats[0]?.totalPlayers || 0,
-        activePlayers: playerStats[0]?.activePlayers || 0,
+        totalPlayers: playerStats.totalUsers,
+        activePlayers: playerStats.activePlayers,
         activeToday: activeTodayStats[0]?.count || 0,
-        suspendedPlayers: playerStats[0]?.suspendedPlayers || 0,
-        vipMembers: playerStats[0]?.vipMembers || 0,
+        suspendedPlayers: playerStats.suspendedUsers,
+        vipMembers: playerStats.vipMembers,
         pendingDepositsCount: pendingDepStats[0]?.count || 0,
         pendingDepositsAmount: pendingDepStats[0]?.total || '0.00',
         pendingWithdrawalsCount: pendingWdStats[0]?.count || 0,
@@ -156,7 +143,7 @@ adminRouter.get('/dashboard', async (_req, res) => {
         userName: r.userName,
         username: r.username,
       })),
-      liveGames: [live30s, live1m, live3m, live5m]
+      liveGames: [live3m]
         .filter((g): g is NonNullable<typeof g> => Boolean(g))
         .map((g) => ({
           mode: g.mode,
@@ -234,18 +221,33 @@ adminRouter.get('/players', async (req, res) => {
       conditions.push(lte(users.createdAt, end));
     }
 
-    const rows = await db
-      .select({
-        user: users,
-        wallet: wallets,
-      })
-      .from(users)
-      .leftJoin(wallets, eq(users.id, wallets.userId))
-      .where(and(...conditions))
-      .orderBy(desc(users.createdAt))
-      .limit(100);
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(500, Math.max(10, parseInt(String(req.query.pageSize || '200'), 10) || 200));
+
+    const [summary, countRow, rows] = await Promise.all([
+      getCustomerSummaryStats(),
+      db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(users)
+        .where(and(...conditions)),
+      db
+        .select({
+          user: users,
+          wallet: wallets,
+        })
+        .from(users)
+        .leftJoin(wallets, eq(users.id, wallets.userId))
+        .where(and(...conditions))
+        .orderBy(desc(users.createdAt))
+        .limit(pageSize)
+        .offset((page - 1) * pageSize),
+    ]);
 
     return res.json({
+      summary,
+      filteredTotal: countRow[0]?.total || 0,
+      page,
+      pageSize,
       items: rows.map((r) => ({
         ...sanitizeUserProfile(r.user),
         wallet: r.wallet,

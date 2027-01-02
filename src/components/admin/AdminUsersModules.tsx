@@ -133,7 +133,7 @@ export function AdminDashboardModule({
     return true;
   });
 
-  const live1m = (data?.liveGames || []).find((g: any) => g.mode === '1m') || data?.liveGames?.[0];
+  const live1m = (data?.liveGames || []).find((g: any) => g.mode === '3m') || data?.liveGames?.[0];
 
   return (
     <div className="space-y-5">
@@ -185,7 +185,7 @@ export function AdminDashboardModule({
             <div className="text-xs font-semibold text-slate-500">{at(adminLang, 'kpi_total_users')}</div>
           </div>
           <div className="mt-3 text-2xl font-display font-extrabold text-slate-900 font-mono-num">
-            {kpis.totalPlayers ?? 0}
+            {data ? (kpis.totalPlayers ?? 0) : reportsError ? '!' : '—'}
           </div>
         </div>
 
@@ -197,7 +197,7 @@ export function AdminDashboardModule({
             <div className="text-xs font-semibold text-slate-500">{at(adminLang, 'kpi_active_players')}</div>
           </div>
           <div className="mt-3 text-2xl font-display font-extrabold text-slate-900 font-mono-num">
-            {kpis.activePlayers ?? 0}
+            {data ? (kpis.activePlayers ?? 0) : reportsError ? '!' : '—'}
           </div>
         </div>
 
@@ -473,6 +473,13 @@ export function AdminPlayersModule({
   }, [initialCustomerId]);
   const [players, setPlayers] = useState<any[]>([]);
   const [pendingPlayers, setPendingPlayers] = useState<any[]>([]);
+  const [summary, setSummary] = useState<{
+    totalUsers: number;
+    activePlayers: number;
+    suspendedUsers: number;
+    vipMembers: number;
+  } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState({
     userId: '',
@@ -499,6 +506,7 @@ export function AdminPlayersModule({
 
   const loadPlayers = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const qs = new URLSearchParams();
       if (filters.userId) qs.set('userId', filters.userId);
@@ -508,14 +516,18 @@ export function AdminPlayersModule({
       if (filters.status !== 'all') qs.set('status', filters.status);
       if (filters.from) qs.set('from', filters.from);
       if (filters.to) qs.set('to', filters.to);
+      qs.set('pageSize', '500');
       const [res, pendingRes] = await Promise.all([
         apiFetch(`/api/admin/players?${qs.toString()}`),
-        apiFetch('/api/admin/players?status=pending'),
+        apiFetch('/api/admin/players?status=pending&pageSize=200'),
       ]);
       setPlayers(res.items || []);
+      if (res.summary) setSummary(res.summary);
       setPendingPlayers(pendingRes.items || []);
     } catch (err: any) {
-      onNotify(err?.message || 'Failed to load players', true);
+      const msg = err?.message || 'Failed to load players';
+      setLoadError(msg);
+      onNotify(msg, true);
     } finally {
       setLoading(false);
     }
@@ -689,30 +701,35 @@ export function AdminPlayersModule({
         />
       ) : (
         <>
-      {/* 4 Summary KPIs */}
+      {/* 4 Summary KPIs (synchronized with authoritative backend customer statistics) */}
+      {loadError && (
+        <div className="rounded-2xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-semibold text-red-700">
+          Unable to load customer statistics: {loadError}
+        </div>
+      )}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
           <div className="text-xs text-slate-500 font-semibold">{at(adminLang, 'kpi_total_users')}</div>
           <div className="text-2xl font-display font-extrabold text-slate-900 font-mono-num mt-1">
-            {players.length}
+            {summary ? summary.totalUsers : loadError ? '!' : '—'}
           </div>
         </div>
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
           <div className="text-xs text-slate-500 font-semibold">{at(adminLang, 'kpi_active_players')}</div>
           <div className="text-2xl font-display font-extrabold text-emerald-600 font-mono-num mt-1">
-            {activeCount}
+            {summary ? summary.activePlayers : loadError ? '!' : '—'}
           </div>
         </div>
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
           <div className="text-xs text-slate-500 font-semibold">{at(adminLang, 'kpi_suspended_users')}</div>
           <div className="text-2xl font-display font-extrabold text-red-600 font-mono-num mt-1">
-            {suspendedCount}
+            {summary ? summary.suspendedUsers : loadError ? '!' : '—'}
           </div>
         </div>
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
           <div className="text-xs text-slate-500 font-semibold">{at(adminLang, 'kpi_vip_members')}</div>
           <div className="text-2xl font-display font-extrabold text-violet-600 font-mono-num mt-1">
-            {vipCount}
+            {summary ? summary.vipMembers : loadError ? '!' : '—'}
           </div>
         </div>
       </div>
